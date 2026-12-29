@@ -19,14 +19,15 @@ enum Asked {
         guard !lines.isEmpty, solutions.count == heights.count else { return (solutions, primary) }
         let sorted = sort(solutions, at: heights, lefts: lefts, lines: lines, pointer: pointer, across: across, angles: angles)
         // (Not what's asked for a second time: a piece of maths read together with its
-        // instruction comes out as the same answer.)
+        // instruction comes out as the same answer. And with nothing made of what's asked, not maths that leaves part of the question out.)
         // Where the questions are numbered, only the one pointed at is answered: a sum in
         // the question underneath isn't this one's answer.
         // (And beside an answer to what's asked, a number written as a power is one of the
         // answers to choose from, not a sum.)
         let unique = sorted.rest.filter { item in
-            !item.isLone && (!sorted.isNumbered || item.inQuestion) && !(isPower(item.solution) && !sorted.asked.isEmpty)
+            !item.isLone && (!sorted.isListed || item.inQuestion) && !(isPower(item.solution) && !sorted.asked.isEmpty)
                 && !sorted.asked.contains { written($0) == written(item.solution) } && !(sorted.isIterating && isEquation(item.solution)) && !sorted.isArgued
+                && !(sorted.asked.isEmpty && SolveThen.leavesOut(sorted.words, item.solution))
         }
         // (The same sum written twice in a question is one answer.)
         // With nothing made of what the words ask, maths found in them is only the answer
@@ -34,7 +35,17 @@ enum Asked {
         // Maths quoted in a sentence that asks for something else isn't the question: "The line
         // L has equation y = 3x + 2. Find the equation of the line perpendicular to L…".
         var shown = Set<String>()
-        let rest = unique.filter { (!sorted.asked.isEmpty || $0.isInstructed) && shown.insert(written($0.solution)).inserted }
+        // (A sum on a line of its own in a chat, with nothing round it that has to do with maths: "How long will that take?" isn't asked of it.)
+        let texts = lines.map { $0.text.replacingOccurrences(of: #"(?<=[\d%⅓⅔¼¾½]) of (?=[\d£(⅓⅔¼¾½])"#, with: " × ", options: .regularExpression) }, sums = texts.filter { $0.contains(where: \.isNumber) }
+        let isAlone = sums.count == 1 && isAskedNothing(sums[0], in: texts.joined(separator: "\n"))
+        var rest = unique.filter { (!sorted.asked.isEmpty || ($0.isInstructed || isAlone) && !isOnTheWay($0.solution, words: sorted.words)) && shown.insert(written($0.solution)).inserted }
+        // In the form the words ask for ("Give your answer as a decimal"), where they ask for one.
+        if sorted.asked.isEmpty {
+            if !isAlone { rest.removeAll { SumAsks.isMoreToDo(sorted.words, $0.solution) } }
+            // (An estimate that can't be given that way isn't what the sum comes to exactly.)
+            rest.removeAll { isExactForEstimate($0.solution, sorted.words) && (sorted.words.contains("a good estimate") || forms(sorted.words, $0.solution, angles).isEmpty) }
+            for index in rest.indices { if let wanted = forms(sorted.words, rest[index].solution, angles).first { rest[index].solution = wanted } }
+        }
         let result = sorted.asked + rest.map(\.solution)
         if !sorted.asked.isEmpty || result.isEmpty { return (result, 0) }
         if let index = rest.firstIndex(where: { $0.was == primary }) { return (result, index) }
@@ -54,12 +65,39 @@ enum Asked {
         for sign in ["%", "°"] where sorted.words.contains("«\(sign)»") {
             if lead.answers.count == 1, lead.answers[0].suffix == nil, lead.answers[0].parts.count == 1, lead.answers[0].parts[0].number != nil { lead.answers[0].suffix = sign }
         }
+        // (Where every word is about one sum, "rounded to the nearest 10" is said of its answer, not of a number in it.)
+        if lead.problem.isWholeQuestion { return AnswerForms.isBeyond(sorted.words, lead) ? [] : forms(sorted.words.replacingOccurrences(of: #"\b(?:rounded|given|correct|(?:and )?(?:round|give) (?:your|the) (?:final )?answer) (?=to )"#, with: "", options: .regularExpression), lead, angles) + [lead] }
         var result = forms(sorted.words, lead, angles) + [lead]
         for solution in sorted.asked + sorted.rest.filter({ $0.inQuestion && !$0.isLone && !isPower($0.solution) && !(sorted.isIterating && isEquation($0.solution)) }).map(\.solution)
         where !result.contains(where: { written($0) == written(solution) }) {
             result.append(solution)
         }
         return result
+    }
+
+    /// "Estimate √(98.6 + 24.1)", worked out to every figure; or a sum quoted in "Is 60 × 40 a good estimate for…?"
+    private static func isExactForEstimate(_ solution: Solution, _ words: String) -> Bool {
+        guard case .evaluate = solution.problem.kind else { return false }
+        // "Write 6³ × 2⁴ as a power of 2": a sum that isn't one can't be given as one.
+        if words.range(of: #"(?i)\bas a (?:single )?power of\b"#, options: .regularExpression) != nil { return !solution.answers.contains { $0.text.contains(where: "⁰¹²³⁴⁵⁶⁷⁸⁹".contains) } }
+        if words.range(of: #"(?i)\bis\b[^?]*\ba good estimate\b"#, options: .regularExpression) != nil { return true }
+        guard words.range(of: #"^(?:(?:work out|find|write down|give) an? )?estimate\b(?! (?:for |of )?the (?:mean|median|range|number|probability|total|area|gradient|speed|distance|time|height|length|cost|population))"#, options: .regularExpression) != nil else { return false }
+        // (Numbers of one figure are as rough as they get.)
+        return solution.question.text.range(of: #"[1-9]\.?\d*[1-9]"#, options: .regularExpression) != nil
+    }
+
+    /// Whether a letter's value is only on the way to the measurement asked for: "πr² = 49π. Work out the circumference".
+    private static func isOnTheWay(_ solution: Solution, words: String) -> Bool {
+        // (Nor is a number of πs said back: "The circle's area is 25π cm². Work out the area of the sector".)
+        if plain(solution.problem.text).range(of: #"^\d+(?:\.\d+)? ?π$"#, options: .regularExpression) != nil {
+            return groups(#"\b(?:find|work out|calculate|determine|what is) (?:the |its )?(?:exact |total |curved )*(?:length|area|surface area|perimeter|circumference|volume|diameter|radius|height|angle|size)\b"#, in: words) != nil
+        }
+        var isWorded = false
+        if case .worded = solution.problem.kind { isWorded = true }
+        guard isEquation(solution) || isWorded, let measure = groups(#"\b(?:find|work out|calculate|determine|what is) (?:the |its )?(?:exact |total |curved )*(surface area|area|perimeter|circumference|volume|diameter|radius|height)\b(?! ?,? ?\(?[a-z]\b)"#, in: words)?[1],
+              let name = solution.answers.first?.parts.first, case .symbol(let letter) = name, letter.count == 1 else { return false }
+        let own = ["radius": "r", "height": "h", "diameter": "d", "volume": "v", "circumference": "c", "area": "a", "surface area": "s", "perimeter": "p"][measure]
+        return letter.lowercased() != own && groups(#"\b(?:value|values) of \#(NSRegularExpression.escapedPattern(for: letter))\b|\b(?:solve|find \#(NSRegularExpression.escapedPattern(for: letter))\b)"#, in: words) == nil
     }
 
     /// Whether what was worked out is one whole number to a whole power and nothing else.
@@ -80,12 +118,12 @@ enum Asked {
                                                   "use", "in", "its", "simplest", "form", "pair", "is", "what", "now", "then", "hence", "also", "possible", "all", "both", "two",
                                                   "solutions", "solution", "roots", "denominator", "denominators", "calculation", "calculations", "sums", "if",
                                                   "where", "when", "which", "such", "that", "given", "satisfy", "satisfies", "satisfying", "size", "sizes", "angle", "length"]
-    private static let instructing = ["work out", "calculate", "evaluate", "simplify", "solve", "factorise", "factorize", "expand", "compute", "find", "determine", "what is",
+    private static let instructing = ["differentiate", "integrate", "work out", "calculate", "evaluate", "simplify", "solve", "factorise", "factorize", "expand", "compute", "find", "determine", "what is",
                                       "write down", "circle", "estimate", "rationalise", "rationalize"]
 
     /// Instructions whose object can only be the maths itself, however the rest of the
     /// sentence is worded: "Solve this quadratic equation by factorisation."
-    private static let strong: Set<String> = ["solve", "simplify", "factorise", "factorize", "expand", "rationalise", "rationalize", "evaluate"]
+    private static let strong: Set<String> = ["differentiate", "integrate", "solve", "simplify", "factorise", "factorize", "expand", "rationalise", "rationalize", "evaluate"]
 
     /// Whether the last sentence of some words starts with one of those.
     private static func startsStrong(_ words: String) -> Bool {
@@ -155,13 +193,7 @@ enum Asked {
     private static func isInstructed(_ solution: Solution, on row: Int, rows: [Row], from first: Int, labels: Set<Int>, lettered: Set<Int>, part: String) -> Bool {
         let text = plain(solution.problem.text)
         let lower = text.lowercased()
-        // One equation turned round to give a letter in terms of the others is only what's
-        // asked where the words ask for that: a subject, a rearrangement, "in terms of".
-        if case .solve(let equations, _) = solution.problem.kind, equations.count == 1, solution.answerSets == nil,
-           solution.answers.contains(where: { !($0.parts.last?.symbols.isEmpty ?? true) }),
-           (part + " " + text).range(of: #"\bsubject\b|\brearrange|\bin terms of\b|\bformula for\b|\bexpress\b"#, options: [.regularExpression, .caseInsensitive]) == nil {
-            return false
-        }
+        if isUnaskedRearrangement(solution, words: part) { return false }
         // Read together with its own instruction: "Solve 5x − 2 = 13".
         if instructing.contains(where: { lower.hasPrefix($0 + " ") }) || ["expand and simplify ", "simplify fully ", "factorise fully "].contains(where: { lower.hasPrefix($0) }) { return true }
         if case .worded = solution.problem.kind { return true }
@@ -206,9 +238,15 @@ enum Asked {
                 // One instruction over a list: "Work out each of the following", "Rationalise
                 // the denominators for each of the following".
                 let lowered = heading.lowercased()
-                if instructing.contains(where: { lowered.hasPrefix($0 + " ") }), lowered.range(of: #"\bfollowing\b|\beach of these\b|\bbelow\b"#, options: .regularExpression) != nil { return true }
+                if instructing.contains(where: { lowered.hasPrefix($0 + " ") }), lowered.range(of: #"\bfollowing\b|\beach of these\b|\bbelow\b"#, options: .regularExpression) != nil {
+                    // ("Integrate the following": the same expression tidied up isn't what's asked for.)
+                    guard lowered.range(of: #"\bintegra|\bdifferentia|\b(?:anti-?)?derivative|\bgradient function"#, options: .regularExpression) != nil else { return true }
+                    switch solution.problem.kind { case .integrate, .differentiate: return true; default: return false }
+                }
             }
         }
+        // "Work out 12 × 5 and then subtract 7", "Find 15% of 60. Add 12 to your answer": there's more to do to it.
+        if part.range(of: #"\b(?:and )?then (?:add|subtract|take|multiply|divide|increase|decrease|reduce|round|square|double|halve)\b|\b(?:add|subtract|multiply|divide)\b[^.\n]*\b(?:your|the|this) (?:answer|result)\b|\d (?:plus|minus) \d"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
         if endsInInstruction(before) || startsStrong(before) { return true }
         // "Convert 0.15 to a fraction", "Write 3.2 × 10⁴ as an ordinary number", "Express 48 as
         // a product of prime factors": the maths, then the way it's to be written.
@@ -231,8 +269,126 @@ enum Asked {
         }
     }
 
+    /// A sum in numbers on a line of its own ("1/2 + 1/3" under "Give your answer in its
+    /// simplest form"), or one left open with an = after it ("Ep = 15 × 9.8 × 1.2 =" in a
+    /// table): what's to be worked out is plain, whatever the lines round it say. (Maths
+    /// quoted in a sentence about something else has words on its own line.)
+    private static func standsAlone(_ solution: Solution, on row: Int, rows: [Row]) -> Bool {
+        guard rows.indices.contains(row) else { return false }
+        let text = plain(solution.problem.text).trimmingCharacters(in: .whitespaces)
+        // (Not one with its answer written already, someone's method to criticise: "3000 ÷ 30 = 100".)
+        guard case .evaluate = solution.problem.kind, solution.problem.writtenAnswer == nil else { return false }
+        if text.range(of: #"=\s*\??$"#, options: .regularExpression) != nil { return true }
+        // (Something to do: a number written as a fraction or a root, a term of a sequence
+        // on its own line, is only a number.)
+        let body = text.replacingOccurrences(of: #"^\s*[-−]"#, with: "", options: .regularExpression)
+        guard body.contains(where: { "+-−×÷*^²³".contains($0) }) else { return false }
+        let line = unlettered(unheaded(rows[row].text))
+        // (Nor one side of a ratio, "(2 × 10³) : (5 × 10⁻¹)": the line is the ratio.)
+        if line.contains(":") { return false }
+        return !line.split(separator: " ").contains(where: isWord)
+    }
+
+    /// An integral with no words in its question, "8" and then "∫ 10x⁴ − 6x dx" on a page of others: the sign itself says what to do.
+    private static func isBareIntegral(_ solution: Solution, in part: [String]) -> Bool {
+        guard case .integrate = solution.problem.kind, !part.isEmpty else { return false }
+        return !part.contains { unlettered($0).split(separator: " ").contains(where: isWord) }
+    }
+
+    /// Words that ask something of the maths beside them, or say what it's part of: a line of
+    /// maths among these is there for the question, not a question itself.
+    private static let askingWords = #"\b(?:what|which|who|whose|why|how|find|write|show that|prove|sketch|draw|plot|circle|tick|complete|explain|describe|state|graph|curve|lines?|turning|gradient|intercepts?|points?|table|iterat\w*|sequence|terms?|formula|function|shape|area|perimeter|volume|coordinates?|substitut\w*|subject|rearrange|estimate|round\w*|inequality|region|vector|probability|ratio|proportion\w*|mistake|error|method|correct|triangle|rectangle|circle|angle|diagram|given|when|where|let|find|value|identity|constants?|integers?|prime|factors?|multiples?|even|odd|if|by)\b"#
+
+    /// A line that is a question by itself: maths and nothing else, or after a plain instruction ("Expand a(b + c)").
+    static func isMathsAlone(_ line: String) -> Bool {
+        let rest = unlettered(unheaded(line)).replacingOccurrences(of: #"^(?i:expand(?: and simplify)?|simplify(?: fully)?|factorise(?: fully)?|solve|work out|calculate|evaluate|differentiate|integrate)\b"#, with: "", options: .regularExpression)
+        // (Not a line of dots to write the answer on, nor what's given: "Ar: N = 14, O = 16, Mg = 24".)
+        guard !rest.contains("..."), !rest.contains("___"), rest.range(of: #"^\s*(?:[A-Za-z]{1,3}:)?\s*(?:[A-Za-z]{1,2}\s*=\s*[\d.]+\s*[a-zA-Z]*[,;]?\s*(?:and\s+)?)+\.?\s*$"#, options: .regularExpression) == nil else { return false }
+        return rest.contains(where: { "=+-−×÷√²³^/(".contains($0) }) && !rest.split(separator: " ").contains(where: isWord)
+    }
+
+    /// A sentence with no maths in it, nor anything to do with any: "How long will that take?",
+    /// "Sure, I can help with that", round a sum in a chat. It asks nothing of the sum.
+    static func isSmallTalk(_ line: String) -> Bool {
+        guard line.split(separator: " ").filter({ isWord($0) }).count >= 3, !line.contains(where: { $0.isNumber || "=+×÷√π°%£$€".contains($0) }) else { return false }
+        return line.range(of: #"(?i)\b(?:find|work out|calculate|solve|write|show|prove|sketch|draw|plot|circle|tick|choose|select|complete|explain|describe|state|give|circle|graph|curve|lines?|turning|gradient|intercepts?|points?|table|iterat\w*|sequence|terms?|formula|functions?|shape|area|perimeter|volume|coordinates?|substitut\w*|subject|rearrange|estimate|round\w*|inequality|region|vector|probability|ratio|proportion\w*|mistake|error|method|working|solution|correct|wrong|triangle|rectangle|angle|diagram|value|identity|constants?|integers?|prime|factors?|multiples?|even|odd|numbers?|answers?|equations?|expressions?|sums?|fractions?|decimals?|percentages?|questions?|marks?|equals?|calculators?|sides?|length|height|width|radius|diameter|distance|speed|mass|weight|cost|price|total|altogether|many|much|each|mean|median|mode|range|digits?|power|root|square|cube|units?)\b"#, options: .regularExpression) == nil
+    }
+
+    /// What pages say round their questions that asks nothing of the maths itself.
+    private static let pageWords = #"(?i)\b(?:answer (?:all|any|every|these|the following)[^.?!]*|show (?:all )?(?:your|full|clear)[^.?!]*|give your answers?[^.?!]*|you (?:must|should|may|can|will|need)[^.?!]*|do not[^.?!]*|write your answers?[^.?!]*|in the spaces? provided|use the space[^.?!]*|(?:question|exercise|example|section|page|part|task|test|quiz|homework|worksheet|starter|warm.?up)s? ?\d*[a-z]?|here (?:is|are) (?:the|some|a)[^.?!]*|calculators? [^.?!]*|(?:next|previous|submit|check|skip|hint|back|continue|menu|home)\b)"#
+
+    /// A line of maths by itself with nothing round it that asks anything of it: "sin 45° + cos 45°"
+    /// under "Homework is due on Friday" or "Answer all ques", cut short by the edge.
+    static func isAskedNothing(_ line: String, in text: String) -> Bool {
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }, own = line.trimmingCharacters(in: .whitespaces)
+        guard lines.count > 1, isMathsAlone(own), lines.contains(own) else { return false }
+        let others = lines.filter { $0 != own && !isSmallTalk($0) }.joined(separator: " . ").replacingOccurrences(of: pageWords, with: " ", options: .regularExpression)
+        return !others.contains(where: { $0.isNumber || "=×÷√²³^°θπ".contains($0) }) && others.range(of: askingWords, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    /// An equation, or a sum with its answer written, on a line of its own that was pointed at,
+    /// with nothing round it that asks anything of it: "x² + 5x − 6 = 0" under "Show your
+    /// working clearly". Solving it, or checking it, is what's wanted.
+    private static func isWholeLine(_ solution: Solution, on row: Int, rows: [Row], angles: AngleUnit) -> Bool {
+        guard rows.indices.contains(row) else { return false }
+        let line = unlettered(unheaded(rows[row].text)).trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: #"^(?:\(?[a-zA-Z]\)|\(?\d{1,2}[.)]|Q\d{1,2}[.:]?|Q(?:uestion)? ?\d{1,2} ?[.:]|(?i:ans(?:wer)?|sum|total|working|check) ?:)\s*(?=\S)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*[_…|]+[\s_.\-–—|]*$|\s+[.\-–—]+$"#, with: "", options: .regularExpression)
+            // ("9^x = 27 Work out the value of x")
+            .replacingOccurrences(of: #"(?i)[.,;]? (?:work out|find|calculate|solve for|what is) (?:the )?(?:values? of )?[a-z][.?]?$"#, with: "", options: .regularExpression)
+        guard !isRatioSide(solution, in: line) else { return false }
+        // (The whole line, less a label at its start: not something picked out of it.)
+        let whole = squeezed(line).lowercased(), part = squeezed(plain(solution.problem.text)).lowercased()
+        guard !part.isEmpty else { return false }
+        // (Or it's written another way, "3x4=12", "12 times 11", "arctan(3/4)": worked out by itself, the line says the same.)
+        guard whole.hasSuffix(part) || part.hasSuffix(whole) || whole.trimmingCharacters(in: CharacterSet(charactersIn: ".,;=")).hasSuffix(part.trimmingCharacters(in: CharacterSet(charactersIn: ".,;=")))
+            || Parser.problem(line).flatMap({ Engine.solve($0, angles: angles) }).map({ !$0.answers.isEmpty && $0.answerText == solution.answerText }) ?? false else { return false }
+        // The name of a quantity is the one word a sum can start with: "Distance = 81 + 35.7".
+        let name = line.range(of: #"^[A-Za-z][A-Za-z ]{0,20}=(?=.*\d)"#, options: .regularExpression)
+        let rest = (name.map { String(line[$0.upperBound...]) } ?? line)
+            // (Sums said in words: "the square root of 25", "235 multiplied by 28".)
+            .replacingOccurrences(of: #"(?i)^(?:what is|what's|find|work out|calculate) "#, with: "", options: .regularExpression)
+            // ("4x² when x = −4")
+            .replacingOccurrences(of: #" (?:when|if|where) (?=[a-z] ?=)"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)\b(?:the )?(?:square|cube) root of\b|\b(?:times|multiplied by|divided by|plus|minus|add|take away|squared|cubed|increase|decrease|by)\b"#, with: " ", options: .regularExpression)
+        // (Square brackets round a sum, "[(2 + 12) × 9] − 9", aren't a question's marks here.)
+        let plainRest = rest.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+        guard !plainRest.split(separator: " ").contains(where: { isWord($0) && $0.lowercased() != "of" && !Quantities.isUnit(String($0)) }) else { return false }
+        switch solution.problem.kind {
+        case .evaluate:
+            break
+        case .solve:
+            let lines = solution.answerSets.map { $0.flatMap { $0 } } ?? solution.answers
+            guard !lines.isEmpty, lines.allSatisfy({ $0.parts.last?.symbols.isEmpty ?? false }) else { return false }
+        case .differentiate, .integrate:
+            return true
+        case .substitute:
+            break
+        // ("5x + 3x − 2": the like terms collected. Not "y = …", which says what y is.)
+        case .simplify where !line.contains("="):
+            break
+        default:
+            return false
+        }
+        // What's round it, without what any page says ("Answer all questions in the spaces provided").
+        let others = rows.indices.filter { $0 != row }.map { unlettered(unheaded(rows[$0].text)) }.filter { !isSmallTalk($0) }.joined(separator: " . ")
+            .replacingOccurrences(of: pageWords, with: " ", options: .regularExpression)
+        return others.range(of: askingWords, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    /// One equation turned round to give a letter in terms of the others is only what's asked
+    /// where the words ask for that: a subject, a rearrangement, "in terms of". (Without them
+    /// it's more likely a misreading: "Solve 3x + 7 = 22" with its last 2 read as z.)
+    private static func isUnaskedRearrangement(_ solution: Solution, words: String) -> Bool {
+        guard case .solve(let equations, _) = solution.problem.kind, equations.count == 1, solution.answerSets == nil,
+              solution.answers.contains(where: { !($0.parts.last?.symbols.isEmpty ?? true) }) else { return false }
+        return (words + " " + plain(solution.problem.text)).range(of: #"\bsubject\b|\brearrange|\bin terms of\b|\bformula for\b|\bexpress\b"#, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
     /// One side of a ratio, "(2 × 10³) : (5 × 10⁻¹)", isn't a sum by itself.
     private static func isRatioSide(_ solution: Solution, in line: String) -> Bool {
+        // (A fraction by itself, on a line with a ratio in it.)
+        if line.contains(":"), solution.problem.text.range(of: #"^\s*\d+\s*/\s*\d+\s*$"#, options: .regularExpression) != nil { return true }
         let whole = squeezed(line).lowercased(), target = squeezed(plain(solution.problem.text)).lowercased()
         guard !target.isEmpty, let range = whole.range(of: target) else { return false }
         if range.upperBound < whole.endIndex, whole[range.upperBound] == ":" { return true }
@@ -306,9 +462,14 @@ enum Asked {
         let given = lines
         let lines = arranged(lines)
         let layout = layout(lines.map { (text: plain($0.text), height: $0.height, left: $0.left) }, pointer: pointer, across: across)
+        let numbered = Set(bracketedNumbers(lines).map { lines[$0].text })
         var chosen = Set(layout.stem)
         for part in layout.pointed.isEmpty || whole ? layout.parts : layout.pointed { chosen.formUnion(part) }
-        return inOrder(chosen.filter { !layout.labels.contains($0) }.map { lines[$0] }, of: given).map { unheaded($0.text) }.joined(separator: "\n")
+        return inOrder(chosen.filter { !layout.labels.contains($0) }.map { lines[$0] }, of: given).map { line in
+            // ("(6) tan(1.1 rad)" is question 6, not six times it.)
+            let text = numbered.contains(line.text) ? line.text.replacingOccurrences(of: #"^\s*\(\d{1,2}\) ?"#, with: "", options: .regularExpression) : line.text
+            return unheaded(text)
+        }.joined(separator: "\n")
     }
 
     /// Lines in the order they were handed over in (the solvers of words were written
@@ -353,7 +514,18 @@ enum Asked {
     private static func choiceRows(in rows: [Row], parts: [Range<Int>], labels: Set<Int>, count: (Int) -> Int) -> Set<Int> {
         var choices = Set<Int>()
         for part in parts {
-            guard let asking = part.first(where: { rows[$0].text.range(of: choosing, options: [.regularExpression, .caseInsensitive]) != nil }) else { continue }
+            guard let asking = part.first(where: { rows[$0].text.range(of: choosing, options: [.regularExpression, .caseInsensitive]) != nil }) else {
+                // (The area cut "Circle the" off the front: four or more in a row, under a
+                // sentence with maths of its own that asks for nothing to be worked out.)
+                if let sentence = part.first(where: { count($0) >= 1 && rows[$0].text.split(separator: " ").contains(where: isWord) }),
+                   !part.contains(where: { index in instructing.contains { rows[index].text.lowercased().contains($0) } }) {
+                    choices.formUnion(part.filter { index in
+                        index > sentence && count(index) >= 1
+                            && part.filter { $0 > sentence && abs(rows[$0].height - rows[index].height) < 7 }.map(count).reduce(0, +) >= 4
+                    })
+                }
+                continue
+            }
             let below = part.filter { index in
                 index > asking && !labels.contains(index) && abs(rows[index].height - rows[asking].height) > 7
                     && !rows[index].text.split(separator: " ").contains(where: isWord) && !isMarks(rows[index].text)
@@ -408,8 +580,11 @@ enum Asked {
 
     /// A line without the heading some worksheets start a question with: "Question 14:".
     private static func unheaded(_ text: String) -> String {
-        guard let heading = text.range(of: #"^\s*Q(?:uestion)? ?\d{1,2} ?[:.)] ?(?=\S)"#, options: [.regularExpression, .caseInsensitive]) else { return text }
-        return String(text[heading.upperBound...])
+        if let heading = text.range(of: #"^\s*Q(?:uestion)? ?\d{1,2} ?[:.)] ?(?=\S)"#, options: [.regularExpression, .caseInsensitive]) { return String(text[heading.upperBound...]) }
+        // "(10) Work out…", "(9) s = vt − ½at²": nobody writes a sum with a number of one or two digits in
+        // brackets first and then a space.
+        guard let number = text.range(of: #"^\s*\(\d{1,2}\) ?(?=[A-Z][a-z])|^\s*\(\d{1,2}\) (?=[A-Za-zθ] ?=|[\d√∫]|(?:sin|cos|tan|log|ln)(?![a-z]))"#, options: .regularExpression) else { return text }
+        return String(text[number.upperBound...])
     }
 
     /// A line without the letter its part starts with: "(e) 3x² + 4x + 1".
@@ -447,6 +622,17 @@ enum Asked {
         return whole
     }
 
+    /// "(5) sin 90°", "(6) tan 45°": the lines that start with a question's number in brackets. One after
+    /// another down the margin they're questions' numbers whatever comes after them.
+    private static func bracketedNumbers(_ rows: [Row]) -> Set<Int> {
+        let margin = (rows.map(\.left).min() ?? 0) + 30
+        let found = rows.indices.compactMap { index -> (index: Int, number: Int)? in
+            guard rows[index].left <= margin, let number = groups(#"^\((\d{1,2})\)(?: ?\S|$)"#, in: rows[index].text)?[1] else { return nil }
+            return Int(number).map { (index, $0) }
+        }
+        return Set(zip(found, found.dropFirst()).filter { $1.number == $0.number + 1 }.flatMap { [$0.index, $1.index] })
+    }
+
     /// How the lines in an area are set out as a question: where the one pointed at starts
     /// and ends, the lines before its first part, its parts ((a), (b)),
     /// and the lines that are only a question's number or a part's letter.
@@ -475,17 +661,20 @@ enum Asked {
         // letter of its first part ("25", then "25 (a)"). Only the first starts the question.
         var numbers: Set<String> = []
         func isNew(_ text: String) -> Bool {
-            guard let number = groups(#"^(?:Q(?:uestion)? ?)?(\d{1,2})"#, in: text)?[1] else { return true }
+            guard let number = groups(#"^(?:Q(?:uestion)? ?|\()?(\d{1,2})"#, in: text)?[1] else { return true }
             return numbers.insert(number).inserted
         }
         let margin = (rows.map(\.left).min() ?? 0) + 30
+        let bracketed = bracketedNumbers(rows)
         for (index, row) in rows.enumerated() {
-            if startsQuestion(row.text), isNew(row.text) { questions.insert(index) }
+            if startsQuestion(row.text) || (bracketed.contains(index) && row.text.count > 4), isNew(row.text) { questions.insert(index) }
             if startsPart(row.text, { isLetter($0, $1) }) { letters.insert(index) }
             // A number or letter standing by itself in the margin is read as a line of its
             // own: it belongs with the first line that's level with it.
             // ("14 (b)" is the next part of question 14, not a new question.)
-            let isNumber = row.left <= margin && row.text.range(of: #"^(?:Q(?:uestion)? ?)?\d{1,2}[:.]?(?: ?\(?a\))?(?: ?\(?i\))?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+            // ("Q7": a number known to be a question's, wherever it is.)
+            let isKnown = row.text.range(of: #"^Q\d{1,2}$"#, options: .regularExpression) != nil
+            let isNumber = (row.left <= margin || isKnown) && (bracketed.contains(index) && row.text.hasSuffix(")") && row.text.count <= 4 || row.text.range(of: #"^(?:Q(?:uestion)? ?)?\d{1,2}[:.]?(?: ?\(?a\))?(?: ?\(?i\))?$"#, options: [.regularExpression, .caseInsensitive]) != nil)
             var isLabel = row.text.range(of: #"^(?:\d{1,2} ?)?\(?[a-h]\)(?: ?\(?[ivx]{1,4}\))?$"#, options: .regularExpression) != nil
             if !isLabel, let letter = groups(#"^\(([a-z01|])\)$"#, in: row.text)?[1].lowercased().first { isLabel = isLetter(letter) }
             func isBare(_ text: String) -> Bool { text.range(of: #"^\([A-Za-z01|]?\)$"#, options: .regularExpression) != nil }
@@ -498,7 +687,8 @@ enum Asked {
             // In a row of nothing but letters each is its own part's.)
             let first = level.min() ?? index, next = level.filter { $0 > index }.min()
             let isRowOfLetters = level.count > 1 && level.allSatisfy { isBare(rows[$0].text) }
-            if isNumber, isNew(row.text) { questions.insert(first) }
+            // (Of columns side by side, what's to the left of a number is another question's.)
+            if isNumber, isNew(row.text) { questions.insert(isKnown ? min(index, next ?? index) : first) }
             if isLabel { letters.insert(isNumber || (next == nil && !isRowOfLetters) ? first : index) }
         }
         // A question whose number is only seen with its first part's letter ("8 (a)", the "8"
@@ -536,8 +726,15 @@ enum Asked {
         }
         // (A part runs on past its marks: a table to fill in or a row of answers to choose
         // from comes after them.)
-        let parts: [Range<Int>] = starts.isEmpty ? [first..<last] : starts.enumerated().map { number, start in
+        var parts: [Range<Int>] = starts.isEmpty ? [first..<last] : starts.enumerated().map { number, start in
             start..<(number + 1 < starts.count ? starts[number + 1] : last)
+        }
+        // With no question's number in view, and (b) or (c) the first letter there is, what's above
+        // it is the end of the part before: not something this part is told.
+        if let start = starts.first, start > first, !questions.contains(first),
+           let letter = groups(#"^(?:\d{1,2} ?)?\(?([a-z])\)"#, in: rows[start].text)?[1].lowercased().first, letter != "a", letter != "i" {
+            parts.insert(first..<start, at: 0)
+            starts.insert(first, at: 0)
         }
         return (first, last, first..<(starts.first ?? first), parts, parts.filter { $0.contains(pointed) }, labels, !questions.isEmpty, letters)
     }
@@ -546,28 +743,41 @@ enum Asked {
     /// the rest as it was worked out, each with whether it's in the question pointed at and
     /// whether it's only a number from a sentence said back.
     private static func sort(_ solutions: [Solution], at heights: [CGFloat], lefts: [CGFloat]? = nil, lines: [Row], pointer: CGFloat, across: CGFloat? = nil, angles: AngleUnit)
-    -> (asked: [Solution], rest: [(solution: Solution, was: Int, height: CGFloat, inQuestion: Bool, isLone: Bool, isInstructed: Bool)], isNumbered: Bool, words: String, isIterating: Bool, isArgued: Bool) {
-        let rows = arranged(lines).map { (text: plain($0.text), height: $0.height, left: $0.left) }
+    -> (asked: [Solution], rest: [(solution: Solution, was: Int, height: CGFloat, inQuestion: Bool, isLone: Bool, isInstructed: Bool)], isListed: Bool, words: String, isIterating: Bool, isArgued: Bool) {
         let lefts = lefts?.count == solutions.count ? lefts : nil
+        var rows = arranged(lines).map { (text: plain($0.text), height: $0.height, left: $0.left) }
+        // Where the questions are numbered, the one pointed at is all there is to go by: what the
+        // next one asks says nothing of this one.
+        let page = layout(rows, pointer: pointer, across: across), question = page.first..<page.last
+        var elsewhere: Set<Int> = []
+        if question.count < rows.count, question.contains(where: { rows[$0].text.range(of: #"^Q\d{1,2}$"#, options: .regularExpression) != nil }) {
+            elsewhere = Set(solutions.indices.filter { !question.contains(row(in: rows, at: heights[$0], across: lefts?[$0])) })
+            rows = Array(rows[question])
+        }
         func place(of index: Int) -> Int { row(in: rows, at: heights[index], across: lefts?[index]) }
 
         // f(x) = x − 3 on one line is what f means on the others, not an equation to solve.
         let functions = definitions(in: rows.map(\.text))
         var found: [(solution: Solution, row: Int, was: Int)] = []
-        for (index, solution) in solutions.enumerated() {
+        for (index, solution) in solutions.enumerated() where !elsewhere.contains(index) {
             var solution = solution
-            let text = plain(solution.problem.text)
+            var text = plain(solution.problem.text)
+            // "f(x) = 7 (2)": the marks for it, not twice 7.
+            if !functions.isEmpty, let marks = text.range(of: #"(?<=\d) ?\(\d\)$"#, options: .regularExpression), text.range(of: call, options: .regularExpression) != nil { text.removeSubrange(marks) }
             // f⁻¹(x) is a function turned round, not x divided by f.
             if text.range(of: inverseCall, options: .regularExpression) != nil { continue }
             // f(x) with nothing in view to say what f is can't be worked out: f isn't a number.
             // (Nor is g, where f is said to be a function and what g is wasn't read.)
             if let range = text.range(of: functions.isEmpty ? #"(?<![A-Za-z])[fgh]{1,3} ?\( ?x ?\)"# : #"(?<![A-Za-z])[fgh]{1,3} ?\("#, options: .regularExpression),
                !text[range].filter({ "fgh".contains($0) }).allSatisfy({ functions[$0] != nil }) { continue }
-            if !functions.isEmpty, let all = try? NSRegularExpression(pattern: #"(?<![A-Za-z])([fgh]{1,3}) ?\("#),
+            if !functions.isEmpty, let all = Patterns.expression(pattern: #"(?<![A-Za-z])([fgh]{1,3}) ?\("#),
                all.matches(in: text, range: NSRange(text.startIndex..., in: text)).contains(where: { match in
                    Range(match.range(at: 1), in: text).map { !text[$0].allSatisfy { functions[$0] != nil } } ?? false
                }) { continue }
-            if !functions.isEmpty, calls(functions, in: text) {
+            // (A question answered from its words has had its functions put in already.)
+            var isWorded = false
+            if case .worded = solution.problem.kind { isWorded = true }
+            if !functions.isEmpty, !isWorded, calls(functions, in: text) {
                 if isDefinition(text, of: functions) { continue }
                 guard let written = substituted(text, functions), var problem = Parser.problem(written) else { continue }
                 let meaning = functions.sorted { $0.key < $1.key }.map { "\($0.key)(\($0.value.variable)) = \(Parser.expression($0.value.body).map(Format.text) ?? $0.value.body)" }.joined(separator: " and ")
@@ -669,10 +879,13 @@ enum Asked {
         let rest = found.indices.filter { !spent.contains($0) }.map { index in
             (solution: found[index].solution, was: found[index].was, height: rows[found[index].row].height,
              inQuestion: !others.contains(index) && (stem.contains(found[index].row) || considered.contains { $0.contains(found[index].row) }),
-             isLone: hasWords && (isLone(found[index].solution, changed: wantsNumber) || isCircle(found[index].solution) || isTemplate(found[index].solution)
+             isLone: hasWords && !(found[index].row == pointedLine && isWholeLine(found[index].solution, on: found[index].row, rows: rows, angles: angles)) && (isLone(found[index].solution, changed: wantsNumber) || isCircle(found[index].solution) || isTemplate(found[index].solution)
                                   || isUnchanged(found[index].solution) || choices.contains(found[index].row)
                                   || isRatioSide(found[index].solution, in: rows[found[index].row].text)),
-             isInstructed: !hasWords || isInstructed(found[index].solution, on: found[index].row, rows: rows, from: layout.first, labels: layout.labels,
+             isInstructed: (!hasWords && !isUnaskedRearrangement(found[index].solution, words: everything)) || standsAlone(found[index].solution, on: found[index].row, rows: rows)
+                || (stemText.isEmpty && isBareIntegral(found[index].solution, in: considered.first { $0.contains(found[index].row) }.map { $0.filter { !layout.labels.contains($0) }.map { unheaded(rows[$0].text) } } ?? []))
+                || (found[index].row == pointedLine && isWholeLine(found[index].solution, on: found[index].row, rows: rows, angles: angles))
+                || isInstructed(found[index].solution, on: found[index].row, rows: rows, from: layout.first, labels: layout.labels,
                                                      lettered: layout.lettered,
                                                      part: considered.first { $0.contains(found[index].row) }.map { $0.filter { !layout.labels.contains($0) }.map { rows[$0].text }.joined(separator: "\n") }
                                                         ?? considered.flatMap { $0.filter { !layout.labels.contains($0) }.map { rows[$0].text } }.joined(separator: "\n")))
@@ -694,7 +907,8 @@ enum Asked {
         // in the part worked out as it stands isn't the argument that's asked for.
         let isArgued = words.range(of: #"\bexplain\b|\bgive (?:a|one|two|your) reasons?\b|\bshow that\b|\bprove\b"#, options: .regularExpression) != nil
             && words.range(of: #"\bsolve\b|\bwork out\b|\bfind\b|\bcalculate\b|\bsimplify\b|\bfactori[sz]e\b|\bexpand\b|\bhence\b|\bestimate\b|\bwrite down\b"#, options: .regularExpression) == nil
-        return (asked, rest, layout.isNumbered, words, isIterating, isArgued)
+        // (Numbered, or lettered: what's in another of them isn't an answer to this one.)
+        return (asked, rest, layout.isNumbered || layout.lettered.count >= 2, words, isIterating, isArgued)
     }
 
     // MARK: What a part asks for
@@ -737,7 +951,7 @@ enum Asked {
         let isChoosing = lower.range(of: choosing, options: .regularExpression) != nil
         // (Nor where the words ask for something that wasn't made out: the equation of a
         // tangent, a description of a transformation. What's known about the curve isn't that.)
-        let isAsking = (lower + " " + stem.lowercased()).range(of: #"\b(?:find|work out|write|describe|calculate|state|sketch|draw|determine|complete|solve|estimate|plot|give|how|what|which|why)\b"#, options: .regularExpression) != nil
+        let isAsking = (lower + " " + stem.lowercased()).range(of: #"\?|(?:^|[.]\s*)(?:is|are|does|do|can|will)\b|\b(?:find|work out|write|describe|calculate|state|sketch|draw|determine|complete|solve|estimate|plot|give|how|what|which|why|make|change|rearrange|express|subject|transform)\b"#, options: .regularExpression) != nil
         if found.isEmpty, own.isEmpty, !isArgued, !isChoosing, !isAsking, let pointed, let facts = facts(of: pointed, angles) { found = facts }
         // How the answer is to be given: between whole numbers, in standard form, rounded.
         // Only of the one sum the part has: a number further up isn't the answer.
@@ -751,7 +965,7 @@ enum Asked {
         return (found, letters)
     }
 
-    private static func told(_ question: String, _ answers: [MathLine], _ steps: [Step], note: String? = nil, plot: Plot? = nil,
+    static func told(_ question: String, _ answers: [MathLine], _ steps: [Step], note: String? = nil, plot: Plot? = nil,
                              _ angles: AngleUnit) -> Solution? {
         // A slash in words would be drawn as a fraction.
         let question = question.replacingOccurrences(of: "/", with: "∕")
@@ -782,7 +996,8 @@ enum Asked {
     private static func curve(in texts: [String], _ pool: [Solution]) -> (y: String, f: Expr, x: String)? {
         for text in texts {
             var rest = text[...]
-            while let range = rest.range(of: #"(?<![A-Za-z])y ?= ?"#, options: .regularExpression) {
+            // (y on its own: "2y = 6x + 5" isn't y = 6x + 5.)
+            while let range = rest.range(of: #"(?<![A-Za-z\d)])(?<![+\-−×/] )y ?= ?"#, options: .regularExpression) {
                 rest = rest[range.upperBound...]
                 // (As far as it's maths: a row of coordinates to choose from may come straight after it.)
                 var tokens = mathsStart(String(rest)).split(separator: " ")
@@ -807,6 +1022,14 @@ enum Asked {
         return nil
     }
 
+    /// Words that ask something more of a curve or a line than where it turns, how steep it is or where it crosses an axis: the area of a
+    /// triangle it makes, a graph it's moved to, a line twice as steep. Those are read whole by `GraphQuestions`; where that couldn't,
+    /// the plain fact isn't the answer.
+    private static func goesFurther(_ lower: String) -> Bool {
+        let more = #"\b(?:area|perimeter|triangle|distance|length|sum|difference|product|half|twice|double|\d times|(?:two|three|four) times|times as|steep\w*|translat\w*|shift\w*|moved|stretch\w*|transform\w*|mapped|new|image|midpoint|how many|number of|ratio|above|below|angle|inclination)\b|\bsame (?:gradient|y-intercept)\b|\b(?:find|circle|work out|write down|state|give|which) (?:is )?(?:the |an? |its )?equation\b"#
+        return lower.range(of: more, options: .regularExpression) != nil || lower.range(of: #"(?:^|[.?!]\s*)(?:does|do|is|are) (?:the|this|it|either|both|point)\b|\b(?:multiply|multiplied|divide|divided|add|subtract|percentage|decimal|reciprocal|your answer to)\b|\bis [a-z]+ (?:correct|right)\b|\btrue or false\b|\bwhether (?:it|this) is\b"#, options: .regularExpression) != nil
+    }
+
     /// The turning point of a quadratic curve, its line of symmetry, or its least or greatest value.
     private static func turning(_ lower: String, _ texts: [String], _ pool: [Solution], _ angles: AngleUnit) -> Solution? {
         let wantsPoint = ["turning point", "minimum point", "maximum point", "vertex", "lowest point", "highest point",
@@ -824,7 +1047,7 @@ enum Asked {
             if after.range(of: #"^[^.?]{0,24}(?<![A-Za-z])y ?="#, options: .regularExpression) != nil { named = curve(in: [after], []) }
             if named == nil, let last = before.range(of: #"(?<![A-Za-z])y ?= ?"#, options: [.regularExpression, .backwards]) { named = curve(in: [String(before[last.lowerBound...])], []) }
         }
-        guard wantsPoint || wantsLine || least || greatest, let curve = named ?? curve(in: texts, pool),
+        guard wantsPoint || wantsLine || least || greatest, !goesFurther(lower), !lower.contains("reflect"), let curve = named ?? curve(in: texts, pool),
               let quadratic = Polynomial(curve.f, in: curve.x), quadratic.degree == 2 else { return nil }
         let a = quadratic.coefficient(2), b = quadratic.coefficient(1)
         guard let twice = a * Rational(2), let p = b.negated / twice, let q = quadratic.evaluate(p) else { return nil }
@@ -900,6 +1123,9 @@ enum Asked {
         let before = mathsEnd(String(text[..<marker.lowerBound]))
         let letters = Set(target.filter { $0.isLetter && $0 != "x" && $0 != "y" }.map(String.init))
         guard letters.count >= 2 else { return nil }
+        // ("Work out the value of ab", "Find p + q": something made from the letters is what's asked, not the square itself.)
+        let any = "[\(letters.sorted().joined())]"
+        if text[marker.upperBound...].range(of: "\\b(?:value of|work out|find|calculate) \(any)(?:\(any)\\b| ?[-−+*/^×÷²])", options: [.regularExpression, .caseInsensitive]) != nil { return (nil, letters) }
         func named(_ values: [(String, Rational)]) -> String { values.map { "\($0.0) = \(Format.text(number($0.1)))" }.joined(separator: ", ") }
 
         // ax² + bx + c = 0
@@ -1090,23 +1316,44 @@ enum Asked {
         return nil
     }
 
+    /// Whether a letter before an = is the whole of that side: "y = 3x", "when y = 2". The y of
+    /// "4y = 3x + 6", "x + y = 10" or "P − Q = 3R" isn't what the other side comes to.
+    static func isWholeSide(_ letter: Range<String.Index>, in text: String) -> Bool {
+        let before = text[..<letter.lowerBound].trimmingCharacters(in: .whitespaces)
+        guard let last = before.last else { return true }
+        if last.isNumber || "+-−–×÷*/^√(²³°|=≈<>≤≥".contains(last) {
+            // (Not where the letter stands clear of a number that is the question's own, "6 v = u + at", or the
+            // end of the value before it, "u = 3 a = 2".)
+            return last.isNumber && last.isASCII && text[..<letter.lowerBound].last == " "
+                && before.range(of: #"^\d{1,2}$|(?:^|[^\w)])[A-Za-z] ?= ?[-−]?[\d.]+$"#, options: .regularExpression) != nil
+        }
+        // (A letter written against it: "2A = bh" was caught by its 2; "a y = 6" is a times y.)
+        if last.isLetter, last != "a" || text[..<letter.lowerBound].last != " " { return before.range(of: #"(?:^|[^A-Za-z])[A-Za-z]$"#, options: .regularExpression) == nil }
+        return true
+    }
+
     /// "A = 3.2 × 10⁴ and B = 5 × 10³. Work out A × B", "x = 3 and y = −2. Work out the value
     /// of 3x − 2y", "v = u + at. u = 3, a = 2, t = 5. Work out v": letters given as numbers,
     /// then a sum in those letters, or a formula's own letter.
     private static func given(_ text: String, _ stem: String, _ angles: AngleUnit) -> Solution? {
         let all = (stem + " " + text).replacingOccurrences(of: "\n", with: " ")
-        guard let assignment = try? NSRegularExpression(pattern: #"(?<![A-Za-z])([A-Za-z]) ?= ?([-−(√]?\d[^,;=A-Za-z]*)"#),
-              let formula = try? NSRegularExpression(pattern: #"(?<![A-Za-z])([A-Za-z]) ?= ?([^,;=.]*?[A-Za-z][^,;=.]*?)(?=,| and [A-Za-z] ?=| [A-Za-z] ?=|\. |\.?$|;| [A-Z][a-z])"#) else { return nil }
+        // (The letter by itself: not the x of "2x = 6", "√x = 4" or "sin x = 0.5".)
+        guard let assignment = Patterns.expression(pattern: #"(?<![A-Za-z0-9√²³^)(×÷*/+−\-])(?<![√×÷*/+−=-] )(?<!\b(?:sin|cos|tan|sec|cot|csc|log|ln|cosec)[²³]? )([A-Za-z]) ?= ?([-−(√]?\d[^,;=A-Za-z]*)"#),
+              let formula = Patterns.expression(pattern: #"(?<![A-Za-z])([A-Za-z]) ?= ?([^,;=.]*?[A-Za-z][^,;=.]*?)(?=,| and [A-Za-z] ?=| [A-Za-z] ?=|\. |\.?$|;| [A-Z][a-z])"#) else { return nil }
         var values: [String: Expr] = [:]
         for match in assignment.matches(in: all, range: NSRange(all.startIndex..., in: all)) {
-            guard let letter = Range(match.range(at: 1), in: all), let amount = Range(match.range(at: 2), in: all) else { continue }
+            guard let letter = Range(match.range(at: 1), in: all), let amount = Range(match.range(at: 2), in: all), isWholeSide(letter, in: all) else { continue }
             // (Not the start of something longer: the 3 of "x = 3y" or "x = 3 − 2y".)
             let raw = String(all[amount])
             if amount.upperBound < all.endIndex, all[amount.upperBound].isLetter,
                let last = raw.last, !last.isWhitespace || raw.trimmingCharacters(in: .whitespaces).last.map({ "+-−×÷*/^(".contains($0) }) ?? false { continue }
-            var written = raw.trimmingCharacters(in: .whitespaces)
-            // (As far as it's a number: "5 × 10^3" all of it, "3" of "3 Work out".)
+            // (Without the marks, "3 [2 marks]", or the stop at its end.)
+            let whole = raw.replacingOccurrences(of: #"[\s.,;:?]*(?:[\[(]\s*\d*\s*)?$"#, with: "", options: .regularExpression)
+            var written = whole
+            // (As far as it's a number: "5 × 10^3" all of it, "3" of "3 Work out". But never with fewer
+            // digits than are there: with one that can't be read, there's no telling what it is.)
             while !written.isEmpty, Parser.expression(written).map({ !$0.symbols.isEmpty || $0.evaluate() == nil }) ?? true { written = String(written.dropLast()).trimmingCharacters(in: .whitespaces) }
+            guard written.filter(\.isNumber).count == whole.filter(\.isNumber).count else { continue }
             guard let value = Parser.expression(written), values[String(all[letter])] == nil else { continue }
             values[String(all[letter])] = value
         }
@@ -1117,7 +1364,7 @@ enum Asked {
         // A formula's own letter: what the formula says it is.
         if case .symbol(let name) = expr, values[name] == nil {
             for match in formula.matches(in: all, range: NSRange(all.startIndex..., in: all)) {
-                guard let letter = Range(match.range(at: 1), in: all), String(all[letter]) == name, let body = Range(match.range(at: 2), in: all),
+                guard let letter = Range(match.range(at: 1), in: all), String(all[letter]) == name, isWholeSide(letter, in: all), let body = Range(match.range(at: 2), in: all),
                       let rule = Parser.expression(String(all[body])), !rule.symbols.isEmpty, !rule.symbols.contains(name) else { continue }
                 lead = [Step("Use the formula", "", [MathLine(.symbol(name), rule)])]
                 expr = rule
@@ -1249,22 +1496,28 @@ enum Asked {
               case .multiply(let factors) = expr, factors.count >= 2 else { return nil }
         var root: Int?
         var total = 0
-        var powers = 0
-        for factor in factors {
-            var inner = factor, sign = 1
-            if case .power(let under, let exponent) = factor, exponent == .minusOne { inner = under; sign = -1 }
-            if case .power(let base, let exponent) = inner, let value = base.number?.integer, let index = exponent.number?.integer, value >= 2 {
-                guard root == nil || root == value else { return nil }
-                root = value
-                total += sign * index
-                powers += 1
-            } else {
-                return nil
+        var powers = 0, isNested = false
+        // (A power of a power, or of a product in brackets, takes its index to everything inside.)
+        func count(_ factor: Expr, times: Int) -> Bool {
+            switch factor {
+            case .multiply(let inside): return inside.allSatisfy { count($0, times: times) }
+            case .power(let base, let exponent):
+                guard let index = exponent.number?.integer else { return false }
+                if let value = base.number?.integer {
+                    guard value >= 2, root == nil || root == value else { return false }
+                    root = value
+                    total += times * index
+                    powers += 1
+                    return true
+                }
+                if index != -1 { isNested = true }
+                return count(base, times: times * index)
+            default: return false
             }
         }
-        guard let root, powers >= 2 else { return nil }
+        guard factors.allSatisfy({ count($0, times: 1) }), let root, powers >= 2, total != 0 else { return nil }
         let answer = Expr.power(.integer(root), .integer(total))
-        let step = Step("Add the powers", "Powers of the same number add when they're multiplied, and take away when they're divided.", [MathLine(expr, answer)])
+        let step = Step("Add the powers", "Powers of the same number add when they're multiplied, and take away when they're divided.\(isNested ? " A power of a power multiplies." : "")", [MathLine(expr, answer)])
         return told("\(own[0].question.text) as one power", [MathLine(answer)], [step], angles)
     }
 
@@ -1311,7 +1564,7 @@ enum Asked {
                             [MathLine(.symbol("1∕" + found[1] + raised(index)), .symbol(answer))])
             return told("Reciprocal of \(found[1])\(raised(index))", [MathLine(.symbol(answer))], [step], angles)
         }
-        guard let found = groups(#"reciprocal of (-?\d+(?:\.\d+)?)(?: ?/ ?\(?(\d+)\)?)?(?! ?\^)"#, in: text), let top = Rational.parse(found[1].replacingOccurrences(of: "-", with: "")) else { return nil }
+        guard let found = groups(#"reciprocal of (-?\d+(?:\.\d+)?)(?: ?/ ?\(?(\d+)\)?)?(?![\d.]*\d| ?[\^×÷*/+½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]| \d| [-−] ?\d|[a-z√(])"#, in: text), let top = Rational.parse(found[1].replacingOccurrences(of: "-", with: "")) else { return nil }
         var value = found[1].hasPrefix("-") ? top.negated : top
         if !found[2].isEmpty {
             guard let bottom = Int(found[2]), let fraction = value / Rational(bottom) else { return nil }
@@ -1319,7 +1572,10 @@ enum Asked {
         }
         guard !value.isZero, let flipped = Rational(1) / value else { return nil }
         let step = Step("Turn it upside down", "The reciprocal of a number is 1 divided by it: a fraction's top and bottom swap places.", [MathLine(.multiply([.one, .power(number(value), .minusOne)]), number(flipped))])
-        return told("Reciprocal of \(Format.text(number(value)))", [MathLine(number(flipped))], [step], angles)
+            .hinted(value.isInteger ? "Write it over 1, then turn it upside down" : nil, "The reciprocal of a number is 1 divided by it. For a fraction, the top and bottom swap places.")
+        // (0.4 is 2/5 first.)
+        let first = found[1].contains(".") && !value.isInteger ? [Step("Write \(found[1].replacingOccurrences(of: "-", with: "−")) as a fraction", "Put the digits after the point over 10, 100 or 1000, then cancel.", [MathLine(.symbol(found[1].replacingOccurrences(of: "-", with: "−")), number(value))])] : []
+        return told("Reciprocal of \(Format.text(number(value)))", [MathLine(number(flipped))], first + [step], angles)
     }
 
     /// A straight line's gradient, and where a line or curve crosses the axes.
@@ -1327,7 +1583,9 @@ enum Asked {
         let wantsGradient = lower.contains("gradient") && !["perpendicular", "parallel", "tangent", "normal", "curve"].contains { lower.contains($0) }
         let wantsY = ["y-intercept", "crosses the y-axis", "cuts the y-axis", "meets the y-axis", "intersects the y-axis"].contains { lower.contains($0) }
         let wantsX = ["x-intercept", "crosses the x-axis", "cuts the x-axis", "meets the x-axis", "intersects the x-axis"].contains { lower.contains($0) }
-        guard wantsGradient || wantsY || wantsX else { return nil }
+        // (With a second line, or a point it goes through, there's more to work out than what's read off this one.)
+        guard wantsGradient || wantsY || wantsX, !goesFurther(lower),
+              lower.range(of: #"\b(?:perpendicular|parallel|another|second|other|two lines|both|pass(?:es|ing)?|goes through)\b"#, options: .regularExpression) == nil else { return nil }
         var steps: [Step] = []
         var given: String?
         var graph = curve(in: texts, pool).map { (y: $0.y, f: $0.f, x: $0.x) }
@@ -1372,6 +1630,8 @@ enum Asked {
         guard pool.count == 1, let first = pool.first, case .simplify(let expr) = first.problem.kind, !expr.symbols.isEmpty else { return nil }
         let wanted: ProblemKind
         if lower.range(of: #"\bfactori[sz]e\b"#, options: .regularExpression) != nil {
+            // (A fraction with a letter under it is already cancelled, which is what factorising it was for.)
+            guard !Engine.hasSymbolicDenominator(expr) else { return nil }
             wanted = .factorise(expr)
         } else if lower.contains("expand") || lower.contains("multiply out"), Engine.containsBrackets(expr) {
             wanted = .expand(expr)
@@ -1391,7 +1651,10 @@ enum Asked {
         guard let word = ["factorise", "factorize", "expand and simplify", "expand", "solve"].first(where: {
             lower.range(of: #"\b\#($0)\b"#, options: .regularExpression) != nil
         }) else { return nil }
+        // ("Solve 3(x − 4) =" with what it equals lost isn't 3(x − 4) = 0.)
+        if word == "solve", text.range(of: #"=\s*[._…·\-–—]*\s*$"#, options: .regularExpression) != nil { return nil }
         let runs = algebra(in: text)
+        if word == "solve", runs.count == 1, runs[0].trimmingCharacters(in: .whitespaces).hasSuffix("=") { return nil }
         // (f(x), g⁻¹(x): what a function is has to be put in first, and that isn't done here.)
         guard runs.count == 1, runs[0].range(of: #"(?<![A-Za-z])[fgh]{1,3} ?(?:\^|⁻¹|\()"#, options: .regularExpression) == nil,
               let problem = Parser.problem(word.capitalizedFirst + " " + runs[0]), let solution = Engine.solve(problem, angles: angles), !solution.answers.isEmpty else { return nil }
@@ -1415,6 +1678,10 @@ enum Asked {
                 return forms(lower.replacingOccurrences(of: "positive", with: " "), one, angles) + [one]
             }
         }
+        // (Another unit or a percentage first, and that rounded where an accuracy is asked for too.)
+        if let given = AnswerForms.given(lower, base, angles) {
+            return given.isRounded ? [given.solution] : [rounded(lower, given.solution, angles), given.solution].compactMap { $0 }
+        }
         return [between(lower, base, angles), standardForm(lower, base, angles), power(lower, base, angles), rounded(lower, base, angles),
          inTermsOfPi(lower, base, angles), sharp(lower, base, angles), other(lower, base, angles), mixed(lower, base, angles),
          estimated(lower, base, angles)].compactMap { $0 }
@@ -1430,6 +1697,7 @@ enum Asked {
         let answer = MathLine(parts: [sign, .fraction(left, exact.denominator)], relation: "")
         let step = Step("Write it as a mixed number", "\(abs(exact.numerator)) ÷ \(exact.denominator) is \(units) remainder \(left): \(units) whole\(units == 1 ? "" : "s") and \(left) left over.",
                         [MathLine(found.exact, .symbol("\(units) and \(left)∕\(exact.denominator)"))])
+            .hinted(nil, "See how many whole \(exact.denominator)s go into the top. What's left over stays over \(exact.denominator).")
         return told("\(base.question.text) as a mixed number", [answer], base.steps + [step], angles)
     }
 
@@ -1439,7 +1707,9 @@ enum Asked {
     private static func estimated(_ lower: String, _ base: Solution, _ angles: AngleUnit) -> Solution? {
         // (Of a sum as it's written: "an estimate for the mean" of a table is another thing,
         // and so is anything worked out from words.)
+        // (Nor by rounding, where it says to use something worked out before: "Use your expansion to estimate 0.995⁸".)
         guard lower.range(of: #"\bestimate\b|\brounding each (?:number|value)"#, options: .regularExpression) != nil, case .evaluate(let expr) = base.problem.kind,
+              lower.range(of: #"\b(?:expansion|binomial|series|use (?:your|the|this) (?:answer|result|graph))\b"#, options: .regularExpression) == nil,
               lower.range(of: #"\bestimate (?:for |of )?the (?:mean|median|range|number|probability|total|area|gradient|speed|distance|time|height|length|cost|population)"#, options: .regularExpression) == nil,
               wordCount(base.problem.text) < 3 else { return nil }
         func near(_ value: Double, _ figures: Int) -> Rational? {
@@ -1517,7 +1787,7 @@ enum Asked {
         guard lower.range(of: #"the other (?:value|solution|root|angle|answer)|another (?:value|solution)"#, options: .regularExpression) != nil,
               base.answerSets == nil, base.answers.count == 2 else { return nil }
         let values = base.answers.compactMap { $0.parts.last?.evaluate() }
-        guard values.count == 2, let regex = try? NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#) else { return nil }
+        guard values.count == 2, let regex = Patterns.expression(pattern: #"-?\d+(?:\.\d+)?"#) else { return nil }
         let given = regex.matches(in: lower, range: NSRange(lower.startIndex..., in: lower)).compactMap { Range($0.range, in: lower).flatMap { Double(lower[$0]) } }
         // The one the question states, to as many places as it states it.
         let stated = values.indices.filter { index in given.contains { abs($0 - values[index]) < 0.006 * max(1, abs(values[index]) / 10) } }
@@ -1563,7 +1833,7 @@ enum Asked {
 
     /// "Give your answer in standard form."
     private static func standardForm(_ lower: String, _ base: Solution, _ angles: AngleUnit) -> Solution? {
-        guard lower.contains("standard form"), !["which", "circle the", "ordinary number", "not in standard form"].contains(where: { lower.contains($0) }),
+        guard lower.contains("standard form") || lower.range(of: #"in the form [a-z] ?[×x*] ?10"#, options: .regularExpression) != nil, !["which", "circle the", "ordinary number", "not in standard form"].contains(where: { lower.contains($0) }),
               let found = amount(of: base), found.double != 0 else { return nil }
         let power = Int(log10(abs(found.double)).rounded(.down))
         var front: Expr
@@ -1578,7 +1848,13 @@ enum Asked {
         let written = "\(Format.text(front)) × 10\(raised(power))"
         let step = Step("Write it as a number from 1 up to 10, times a power of 10", "The point moves \(abs(power)) place\(abs(power) == 1 ? "" : "s").",
                         [MathLine(found.exact, .symbol(written))])
-        return told("\(base.question.text) in standard form", [MathLine(.symbol(written))], base.steps + [step], angles)
+            .hinted("Move the point to just after the first digit", "Count the places it moves: that gives the power." + (power < 0 ? " It's a minus power, because the number is less than 1." : ""))
+        // (What to do with the powers comes before the sum, which is all the working says.)
+        var steps = base.steps
+        if steps.allSatisfy({ ["Powers and roots", "Brackets first", "Multiply and divide", "Add and subtract", "Work it out"].contains($0.title) }), base.answers.count == 1, let start = FractionSums.standardStart(base.question.text) {
+            steps = [start] + (steps.isEmpty ? [Step("Work it out", "", [MathLine(parts: base.question.parts + base.answers[0].parts)])] : steps)
+        }
+        return told("\(base.question.text) in standard form", [MathLine(.symbol(written))], steps + [step], angles)
     }
 
     private static func raised(_ power: Int) -> String {
@@ -1588,7 +1864,7 @@ enum Asked {
 
     /// "Give your answer as a power of 2."
     private static func power(_ lower: String, _ base: Solution, _ angles: AngleUnit) -> Solution? {
-        guard let found = groups(#"as a (?:single )?power of (\d+)"#, in: lower), let root = Int(found[1]), root >= 2, let value = amount(of: base), value.double > 0 else { return nil }
+        guard let found = groups(#"as a (?:single )?power of (\d+)"#, in: lower) ?? groups(#"in the form (\d+)(?:[ⁿˣᵏ]|\^ ?\(?[a-z]\b)"#, in: lower), let root = Int(found[1]), root >= 2, let value = amount(of: base), value.double > 0 else { return nil }
         // A power that isn't whole: the cube root of 16 is 2 to the power 4/3.
         guard let exact = value.exact.number?.rational, exact.numerator > 0 else {
             let index = log(value.double) / log(Double(root))
@@ -1597,6 +1873,7 @@ enum Asked {
                 guard abs(index - top / Double(bottom)) < 1e-9, let fraction = Rational.make(Int(top), bottom), !fraction.isInteger else { continue }
                 let answer = Expr.power(.integer(root), .number(.exact(fraction)))
                 let step = Step("Write it as a power of \(root)", "A root is a fraction power: the cube root is the power one third.", [MathLine(value.exact, answer)])
+                    .hinted(nil, "A root is a fraction power: a square root is the power one half. When you multiply powers of \(root), add the powers.")
                 return told("\(base.question.text) as a power of \(root)", [MathLine(answer)], base.steps + [step], angles)
             }
             return nil
@@ -1608,26 +1885,49 @@ enum Asked {
         return told("\(base.question.text) as a power of \(root)", [MathLine(answer)], base.steps + [step], angles)
     }
 
+    /// The sentences that say how accurate the answer is to be, without the ones where an accuracy is
+    /// only part of what's told: "The mass is 14.6 kg, correct to 3 significant figures" says how
+    /// 14.6 was rounded, and its upper bound, 14.65, isn't rounded back to 3 figures.
+    private static func answerWords(_ lower: String) -> String {
+        guard lower.range(of: #"\bto (?:the nearest|\w+ ?(?:decimal|significant|d\.?p|s\.?f|sig))"#, options: .regularExpression) != nil else { return lower }
+        let ends = lower.replacingOccurrences(of: #"(?<=[a-z)\d][.?!])\s+(?=[a-z(\d£])|\s+(?=(?:give|write|round) your (?:final )?answers?\b)|(?<=[a-z\d)])\s+(?=(?:work out|calculate|find|write down|what is|estimate) )"#, with: "\n", options: .regularExpression)
+        let isBound = lower.range(of: #"\bbounds?\b|\berror interval\b|\b(?:least|smallest|minimum|lowest|shortest|greatest|largest|maximum|highest|longest) (?:possible|(?:value|number|amount|length|mass|weight)?[a-z ]{0,20}\b(?:could|can|might))\b|\btruncat"#, options: .regularExpression) != nil
+        let kept = ends.split(separator: "\n").filter { sentence in
+            if sentence.range(of: #"\banswers?\b|\bsolutions?\b"#, options: .regularExpression) != nil { return true }
+            // (Asked for a bound, only "give your answer to…" is about the answer.)
+            if isBound { return false }
+            // An accuracy by itself, or beside what's to be done.
+            return sentence.range(of: #"^\W*(?:correct )?to \b|\b(?:work out|calculate|find|evaluate|solve|what|how|give|write|round|use|estimate|convert|change|express|as a decimal)\b"#, options: .regularExpression) != nil
+                || sentence.range(of: #"\b(?:is|are|was|were|has|have|measures?|measured|weighs?)\b|=[^=]*\d[^=]*(?:correct |rounded )?to "#, options: .regularExpression) == nil
+        }
+        return kept.joined(separator: " ")
+    }
+
     /// "Give your answers to 2 decimal places", "to 3 significant figures", "to the nearest 10".
     private static func rounded(_ lower: String, _ base: Solution, _ angles: AngleUnit) -> Solution? {
         // An accuracy that is about the numbers given ("by rounding each value correct to 1 significant
         // figure", "measured correct to the nearest 10") says nothing about how to write the answer.
-        var lower = lower
+        var lower = answerWords(lower)
         for told in [#"rounding each [^.\n]*"#, #"\b(?:each|every|all) [^.\n]{0,40}correct to [^.\n]*"#,
                      #"\b(?:measured|rounded|given) [^.\n]{0,30}(?:correct to|to the nearest|to \w+ (?:decimal|significant))[^.\n]*"#] {
             lower = lower.replacingOccurrences(of: told, with: " ", options: .regularExpression)
         }
-        let counts = ["one": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5]
+        let counts = ["one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6]
         var places: Int?, figures: Int?, described = ""
-        if let found = groups(#"(?:to|correct to) (\w+) (?:decimal places?|d\.?p)"#, in: lower), let count = counts[found[1]] {
+        if let found = groups(#"(?:to|correct to) (\w+) ?(?:decimal places?|d\.?p)"#, in: lower), let count = counts[found[1]] {
             places = count
             described = "\(count) decimal place\(count == 1 ? "" : "s")"
-        } else if let found = groups(#"(?:to|correct to) (\w+) (?:significant figures?|sig\.? ?figs?|s\.?f)"#, in: lower), let count = counts[found[1]] {
+        } else if let found = groups(#"(?:to|correct to) (\w+) ?(?:significant figures?|sig\.? ?figs?|s\.?f)"#, in: lower), let count = counts[found[1]] {
             figures = count
             described = "\(count) significant figure\(count == 1 ? "" : "s")"
-        } else if let found = groups(#"to the nearest (whole number|integer|tenth|hundredth|ten|hundred|thousand|10|100|1000)"#, in: lower) {
+        } else if let found = groups(#"to the nearest (whole number|integer|tenth|hundredth|ten|hundred|thousand|1000|100|10)(?![\d.]| ?\#(NumberQuestion.unitWord)\b| ?[°£])"#, in: lower) {
             places = ["whole number": 0, "integer": 0, "tenth": 1, "hundredth": 2, "ten": -1, "10": -1, "hundred": -2, "100": -2, "thousand": -3, "1000": -3][found[1]]
             described = "the nearest \(found[1])"
+        } else if let found = groups(#"to the nearest (pound|euro|dollar|penny|pence|cent|million)\b"#, in: lower) {
+            places = ["pound": 0, "euro": 0, "dollar": 0, "penny": 2, "pence": 2, "cent": 2, "million": -6][found[1]]
+            described = "the nearest \(found[1])"
+            // (Pence are hundredths only where the answer is in pounds.)
+            guard places != 2 || lower.range(of: "[£$€]", options: .regularExpression) != nil else { return nil }
         }
         // "Give your solutions as decimals", with no more said: two places.
         if places == nil, figures == nil, lower.range(of: #"\bas (?:a )?decimals?\b"#, options: .regularExpression) != nil {
@@ -1638,11 +1938,16 @@ enum Asked {
         // ("As a decimal" with no number of places: a fraction that stops, 1/8, is written out
         // in full, 0.125. Only one that goes on for ever is cut to two places.)
         let isOpen = described == "2 decimal places" && lower.range(of: #"decimal places?|d\.?p"#, options: .regularExpression) == nil
+        var isSum = false
+        if case .evaluate = base.problem.kind, base.answers.count == 1, base.answers[0].parts.count == 1 { isSum = true }
+        // (Written as a decimal already: "Write 1/3 as a decimal" is 0.3̇, or 0.333…, not 0.33.)
+        if isOpen, lower.range(of: #"\b(?:write|express|convert|change|give) (?:\d+ )?[^ ]+ (?:as|to|into) an? (?:recurring )?decimal\b"#, options: .regularExpression) != nil,
+           base.answers.allSatisfy({ $0.parts.last?.number == nil }) || base.answerText.contains(".") { return nil }
         var lines: [MathLine] = []
-        var changed = false
+        var changed = false, isCut = false
         for answer in base.answers {
             guard let last = answer.parts.last, last.symbols.isEmpty, let double = last.evaluate(), double.isFinite else { return nil }
-            if isOpen, let exact = last.number?.rational {
+            if isOpen, let exact = last.number?.rational ?? RoundedNumber.exact(double) {
                 var bottom = exact.denominator
                 while bottom % 2 == 0 { bottom /= 2 }
                 while bottom % 5 == 0 { bottom /= 5 }
@@ -1658,21 +1963,34 @@ enum Asked {
                     lines.append(answer.parts.count == 2 ? MathLine(answer.parts[0], .symbol(written)) : MathLine(.symbol(written)))
                     continue
                 }
-                return nil
+                if !isSum { return nil }
             }
+            // A sum's answer with no number of places said: every figure a calculator shows, which can always be rounded and never got back.
+            if isOpen, isSum {
+                changed = true
+                lines.append(MathLine(.symbol(RoundedNumber.text(double, places: min(max(0, RoundedNumber.places(ofFigures: 10, in: double)), 15)))))
+                described = "10 figures, as a calculator shows it"
+                isCut = true
+                continue
+            }
+            isCut = true
             var decimals = places ?? 0
-            if let figures { decimals = double == 0 ? 0 : figures - 1 - Int(log10(abs(double)).rounded(.down)) }
-            let scale = pow(10, Double(decimals))
-            let near = (double * scale).rounded() / scale
-            if abs(near - double) > 1e-12 * max(1, abs(double)) { changed = true }
-            let written = String(format: "%.\(max(decimals, 0))f", near).replacingOccurrences(of: "-", with: "−")
-            lines.append(answer.parts.count == 2 ? MathLine(answer.parts[0], .symbol(written)) : MathLine(.symbol(written)))
+            if let figures { decimals = double == 0 ? 0 : RoundedNumber.places(ofFigures: figures, in: double) }
+            let written = RoundedNumber.text(double, places: decimals)
+            if abs(NSDecimalNumber(decimal: RoundedNumber.places(double, decimals)).doubleValue - double) > 1e-12 * max(1, abs(double)) { changed = true }
+            // (x > 6.6438… is still x >, however far it's rounded.)
+            let sign = "<>≤≥".contains(answer.relation) ? answer.relation : "="
+            // (What it's measured in stays with it: 13.1 kg.)
+            lines.append(answer.parts.count == 2 ? MathLine(answer.parts[0], .symbol(written), relation: sign) : MathLine(.symbol(written), suffix: answer.suffix))
         }
         // Already as short as that: there's nothing to round.
         guard changed else { return nil }
         let exact = base.answers.count == 1 && base.answers[0].parts.count == 1
-            ? [MathLine(base.answers[0].parts[0], lines[0].parts[0], relation: "≈")] : lines
-        return told("\(base.question.text) to \(described)", lines, base.steps + [Step("Round to \(described)", "", exact)], angles)
+            ? [MathLine(base.answers[0].parts[0], lines[0].parts[0], relation: isOpen && !isCut ? "=" : "≈")] : lines
+        // (A decimal that stops isn't rounded, and one that's written as a decimal already has nothing left to do.)
+        let isWritten = zip(base.answers, lines).allSatisfy { Format.text($0.parts[$0.parts.count - 1]) == Format.text($1.parts[$1.parts.count - 1]) }
+        let rounding = isOpen && !isCut ? (isWritten ? [] : [Step("Write it as a decimal", base.answers.allSatisfy { $0.parts.last?.number != nil } ? "Divide the top by the bottom." : "", exact)]) : [Step("Round to \(described)", "", exact)]
+        return told("\(base.question.text) \(described.hasPrefix("10 figures") ? "as a decimal" : "to \(described)")", lines, base.steps + rounding, angles)
     }
 
     /// A fraction as a recurring decimal, a dot over the first and last digit that repeat:
@@ -1747,7 +2065,7 @@ enum Asked {
     /// What each function named in the lines is: "f(x) = x − 3", "g(x) = 4x − 7".
     private static func definitions(in lines: [String]) -> [Character: (variable: String, body: String)] {
         var found: [Character: (variable: String, body: String)] = [:]
-        guard let regex = try? NSRegularExpression(pattern: #"(?<![A-Za-z])([fgh]) ?\( ?([a-z]) ?\) ?= ?"#) else { return found }
+        guard let regex = Patterns.expression(pattern: #"(?<![A-Za-z])([fgh]) ?\( ?([a-z]) ?\) ?= ?"#) else { return found }
         for line in lines {
             for match in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
                 guard let name = Range(match.range(at: 1), in: line).flatMap({ line[$0].first }), found[name] == nil,
@@ -1845,6 +2163,8 @@ enum Asked {
     /// A line with the dashes, spaces and raised numbers exam papers use made plain.
     private static func plain(_ text: String) -> String {
         var text = text
+        // 10⁻² all in one, before its ² by itself: "10⁻^2" isn't anything.
+        text = Parser.raisedNegatives(text)
         for (from, to) in [("–", "-"), ("−", "-"), ("—", "-"), ("\u{00A0}", " "), ("²", "^2"), ("³", "^3")] { text = text.replacingOccurrences(of: from, with: to) }
         // An x read as a times sign: nothing is multiplied by a plus or a bracket's end.
         if text.contains("×") {
@@ -1860,7 +2180,7 @@ enum Asked {
     }
 
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
@@ -1875,6 +2195,7 @@ enum Asked {
         guard let run = token.range(of: #"[A-Za-z]{2,}"#, options: .regularExpression) else { return false }
         let letters = token[run].lowercased()
         if ["sin", "cos", "tan", "sqrt", "log", "ln"].contains(where: { letters.hasPrefix($0) }) { return false }
+        if ["arcsin", "arccos", "arctan", "asin", "acos", "atan", "sec", "cosec", "cot", "exp", "abs", "cbrt"].contains(letters) { return false }
         return letters.count >= 3 || ["of", "in", "is", "to", "at", "as", "by", "on", "or", "an", "be", "if", "so", "it", "no", "we", "do"].contains(letters)
     }
 
@@ -1915,6 +2236,9 @@ enum Asked {
     /// "12 A curve has…", "3 (a) Work out…": a question's number, then its first words.
     private static func startsQuestion(_ text: String) -> Bool {
         text.range(of: #"^(?:Q(?:uestion)? ?)?\d{1,2}[:.]? ?(?:\(?a\) ?)?(?:\(?i\) ?)?[A-Z](?:[a-z]| [a-z])"#, options: .regularExpression) != nil
+            // "(4) Two fair coins…", "Q20 AB = 9 cos 40°", "Q21 ∫…": numbered in another way, or
+            // with maths straight after a number that can only be a question's.
+            || text.range(of: #"^\(\d{1,2}\) ?(?:[A-Z][a-z]|∫)|^Q\d{1,2}[:.]? \S"#, options: .regularExpression) != nil
     }
 
     /// "(b) Write down…"

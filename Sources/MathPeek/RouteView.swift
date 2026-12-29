@@ -355,11 +355,11 @@ private struct WrittenStop: View {
         if let step = model.nextStep(after: right) {
             VStack(alignment: .leading, spacing: 3 * z) {
                 if model.hintLevel >= 1 {
-                    Text(step.title)
+                    Text(step.asked.title)
                         .font(.system(size: 12.5 * z, weight: .semibold))
                         .foregroundStyle(Z.body)
-                    if !step.explanation.isEmpty {
-                        Text(step.explanation)
+                    if !step.asked.how.isEmpty {
+                        Text(step.asked.how)
                             .font(.system(size: 12.5 * z))
                             .foregroundStyle(Z.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -458,9 +458,9 @@ private struct FillStop: View {
                 Text("Not quite. Try again.").font(.system(size: 12.5 * z)).foregroundStyle(Z.red)
             }
             if model.hintLevel >= 1 {
-                Text(step.title).font(.system(size: 12.5 * z, weight: .semibold)).foregroundStyle(Z.body)
-                if !step.explanation.isEmpty {
-                    Text(step.explanation)
+                Text(step.asked.title).font(.system(size: 12.5 * z, weight: .semibold)).foregroundStyle(Z.body)
+                if !step.asked.how.isEmpty {
+                    Text(step.asked.how)
                         .font(.system(size: 12.5 * z))
                         .foregroundStyle(Z.secondary)
                         .fixedSize(horizontal: false, vertical: true)

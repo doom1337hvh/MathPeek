@@ -74,8 +74,8 @@ struct MathLineView: View {
                 // A degree sign goes straight after its number; words stand a little apart.
                 Text(suffix)
                     .font(.system(size: size, weight: weight, design: design))
-                    .foregroundStyle(suffix == "°" ? .primary : .secondary)
-                    .padding(.leading, suffix == "°" ? -size * 0.33 : 0)
+                    .foregroundStyle(MathLine.isHardUp(suffix) ? .primary : .secondary)
+                    .padding(.leading, MathLine.isHardUp(suffix) ? -size * 0.33 : 0)
             }
         }
         .fixedSize()

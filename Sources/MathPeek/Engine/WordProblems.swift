@@ -4,9 +4,24 @@ import Foundation
 /// always worded the same way. Anything else in words is left to Apple Intelligence.
 enum WordProblems {
     /// The question as a problem, or nil if it isn't one of these kinds.
-    static func problem(_ text: String) -> Problem? {
+    static func problem(_ text: String) -> Problem? { known.value(for: text) { read(text) } }
+
+    private static let known = Memo<Problem?>()
+
+    private static func read(_ text: String) -> Problem? {
+        // Differentiation reads its whole question or leaves it: what it can't make out isn't left
+        // to the others, who'd answer from its numbers.
+        let derived = Differentiation.outcome(text)
+        if case .answer(let problem) = derived { return problem }
         // (Without the heading some worksheets start a question with: "Question 14:".)
         let text = text.replacingOccurrences(of: #"(?m)^\s*Q(?:uestion)? ?\d{1,2} ?[:.)] ?(?=\S)"#, with: "", options: [.regularExpression, .caseInsensitive])
+        // Calculus accounts for the whole question, or says it can't.
+        switch CalculusQuestions.read(text) {
+        case .answer(let problem)?: return problem
+        case .nothing?: return nil
+        case nil: break
+        }
+        if case .refused = derived { return nil }
 // Two proportions in one question ("P ∝ Q², Q ∝ R") go before the one that reads only the first.
         // (A solver whose problem comes to nothing doesn't stop the next one being tried.)
         func answered(_ problem: Problem?) -> Problem? {
@@ -15,7 +30,12 @@ enum WordProblems {
         }
         // "Find the 6th term" wants a number: the letters of the nth term aren't that answer.
         func sequence() -> Problem? {
+            if let whole = SequenceWords.problem(text) { return whole }
+            if text.contains("terms"), SequenceWords.isMiscounted(text) { return nil }
             guard let problem = Sequences.problem(text) else { return nil }
+            if case .substitute = problem.kind, SequenceWords.wantsMore(text) { return nil }
+            // (The nth term isn't the answer to "Write down the next two terms".)
+            if case .sequence = problem.kind, text.range(of: #"\bn ?[-−]? ?th term\b"#, options: [.regularExpression, .caseInsensitive]) == nil { return nil }
             if text.range(of: #"\b(?:find|work out|calculate|what is|write down)\b[^.?]{0,30}\b\d+(?:st|nd|rd|th) term\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
                let solution = Engine.solve(problem, angles: .degrees), solution.answers.contains(where: { !($0.parts.last?.symbols.isEmpty ?? true) || $0.parts.count > 1 }) {
                 return nil
@@ -38,7 +58,24 @@ enum WordProblems {
         guard let amount, amount.isFinite else { return problem }
         // What the question asks for, in its last sentence that asks anything.
         let sentences = text.lowercased().components(separatedBy: CharacterSet(charactersIn: ".?\n")).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard let asking = sentences.last(where: { $0.range(of: #"\bwork out\b|\bcalculate\b|\bfind\b|\bhow much\b|\bwhat (?:is|was|will|percentage)\b|\bwrite\b"#, options: .regularExpression) != nil }) else { return problem }
+        // "Increase £240 by 12%": what's asked for is in pounds, as what it starts from is.
+        // (So is what 3/8 of £56 comes to. A full stop in £7.50 isn't the end of a sentence.)
+        let whole = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " \n.?"))
+        if amount >= 0, whole.range(of: #"^\W*(?:\(?[a-z]\) ?|\d{1,2}[.)]? )?(?:(?:increase|decrease|reduce|raise) £ ?\d[\d,.]* by [\d.]+ ?%|(?:(?:work out|calculate|find|what is) )?(?:\d[\d.]* ?%|\d+/\d+) of £ ?\d[\d,.]*)(?:\s*[\[(]\d(?: marks?)?[\])])?$"#, options: .regularExpression) != nil {
+            var pounds = problem
+            pounds.unit = .money("£")
+            return pounds
+        }
+        // (And 2/3 of 45 kg in kilograms.)
+        if let of = whole.range(of: #"^\W*(?:\(?[a-z]\) ?|\d{1,2}[.)]? )?(?:(?:work out|calculate|find|what is) )?(?:\d[\d.]* ?%|\d+/\d+) of \d[\d,.]* ?(?=[a-z]+(?:\s*[\[(]\d(?: marks?)?[\])])?$)"#, options: .regularExpression) {
+            let name = String(whole[of.upperBound...].prefix(while: \.isLetter))
+            if ["kg", "g", "mg", "km", "m", "cm", "mm", "ml", "l", "litres", "miles", "hours", "minutes", "seconds", "days", "grams", "metres"].contains(name) {
+                var measured = problem
+                measured.unit = .measure(name)
+                return measured
+            }
+        }
+        guard let asking = sentences.last(where: { $0.range(of: #"\bwork out\b|\bcalculate\b|\bfind\b|\bhow much\b|\bexpress\b|\bwhat (?:is|was|will|percentage)\b|\bwrite\b"#, options: .regularExpression) != nil }) else { return problem }
         func has(_ pattern: String, _ words: String) -> Bool { words.range(of: pattern, options: .regularExpression) != nil }
         var written: String?
         if has(#"\bpercentage (?:increase|decrease|change|profit|loss|reduction|error|of)\b|\bwhat percentage\b|\bas a percentage\b|\bper ?cent\b"#, asking),
@@ -60,8 +97,15 @@ enum WordProblems {
 
 /// Proportion: "y is directly proportional to x. When x = 4, y = 12. Find y when x = 10."
 enum Proportion {
+    /// "y is directly proportional to x + 2", "to x² + 1", "to √(x + 1)": what it's proportional to goes on after the letter
+    /// and its power, so a rule that knows only powers of one letter would answer a different question.
+    static func goesOn(_ text: String) -> Bool {
+        let pattern = #"(?:proportional\s+to|\bvaries\s+(?:directly\s+|inversely\s+)?as|∝)\s*(?:the\s+(?:square\s+root|cube\s+root|square|cube)\s+of\s+)?[√∛]?\s*\(?\s*[A-Za-z](?:\s*\^\s*\(?\d\)?|[²³]|\s?[23](?!\d|\.\d))?\)?(?:[^\S\n]*[+\-−–×*/÷·][^\S\n]*(?:\d|\(|√|[A-Za-z](?![A-Za-z]))|[A-Za-z](?![A-Za-z]))"#
+        return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     static func problem(_ input: String) -> Problem? {
-        guard input.range(of: #"proportional|\bvaries\b"#, options: [.regularExpression, .caseInsensitive]) != nil || input.contains("∝") else { return nil }
+        guard input.range(of: #"proportional|\bvaries\b"#, options: [.regularExpression, .caseInsensitive]) != nil || input.contains("∝"), !goesOn(input) else { return nil }
         let display = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = Parser.normalize(input)
             .replacingOccurrences(of: #"(?i)the\s+square\s+of\s+([a-zA-Z])\b"#, with: "$1^2", options: .regularExpression)
@@ -71,7 +115,7 @@ enum Proportion {
             .replacingOccurrences(of: #"(?i)(proportional\s+to\s+√?\s*[a-zA-Z])\s?([23])(?![\d^]|\.\d)"#, with: "$1^$2", options: .regularExpression)
         // "y is inversely proportional to x^2", "y ∝ √x"
         let pattern = #"\b([a-zA-Z])\s*(?:(?:is|varies)\s+(directly\s+|inversely\s+)?(?:proportional\s+to|as)|∝)\s*(√?\s*[a-zA-Z](?:\s*\^\s*\(?\d\)?)?)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let subjectRange = Range(match.range(at: 1), in: text), let ofRange = Range(match.range(at: 3), in: text),
               let whole = Range(match.range, in: text), let shape = Parser.expression(String(text[ofRange])),
@@ -81,15 +125,15 @@ enum Proportion {
         // One proportion only: with a second one, or an answer wanted in terms of another
         // letter, the first by itself answers a different question.
         guard regex.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) == 1,
-              (try? NSRegularExpression(pattern: #"proportional|\bvaries\b|∝"#, options: [.caseInsensitive]))?.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) == 1 else { return nil }
-        if let wanted = try? NSRegularExpression(pattern: #"in terms of ([a-zA-Z])\b"#, options: [.caseInsensitive]),
+              (Patterns.expression(pattern: #"proportional|\bvaries\b|∝"#, options: [.caseInsensitive]))?.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) == 1 else { return nil }
+        if let wanted = Patterns.expression(pattern: #"in terms of ([a-zA-Z])\b"#, options: [.caseInsensitive]),
            let match = wanted.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let letter = Range(match.range(at: 1), in: text),
            String(text[letter]) != x { return nil }
         let inverse = Range(match.range(at: 2), in: text).map { text[$0].lowercased().hasPrefix("inverse") } ?? false
 
         // The values given, in the order they're written: "when x = 4, y = 12 … when x = 10".
         let after = String(text[whole.upperBound...])
-        guard let values = try? NSRegularExpression(pattern: #"\b([a-zA-Z])\s*(?:=|is)\s*(-?\d+(?:\.\d+)?(?:/\d+)?)"#) else { return nil }
+        guard let values = Patterns.expression(pattern: #"\b([a-zA-Z])\s*(?:=|is)\s*(-?\d+(?:\.\d+)?(?:/\d+)?)"#) else { return nil }
         var given: [(letter: String, value: Expr)] = []
         for found in values.matches(in: after, range: NSRange(after.startIndex..., in: after)) {
             guard let letter = Range(found.range(at: 1), in: after), let number = Range(found.range(at: 2), in: after),
@@ -106,11 +150,11 @@ enum Proportion {
         guard constant.number != nil else { return nil }
         let formula = Simplify.run(general.substituting("k", with: constant))
         let lead = [
-            Step("Write it as an equation", "\(y) is \(inverse ? "inversely " : "")proportional to \(Format.text(shape)), so there's a number k that links them.",
+            Step("Write it as an equation", inverse ? "Inversely proportional to \(Format.text(shape)) means \(y) is a constant k divided by \(Format.text(shape))." : "Proportional to \(Format.text(shape)) means \(y) is a constant k times \(Format.text(shape)).",
                  [MathLine(.symbol(y), general)]),
             Step("Find k", "Put in \(x) = \(Format.text(x0)) and \(y) = \(Format.text(y0)).",
                  [MathLine(y0, filled), MathLine(k, constant)]),
-            Step("Write the formula", "", [MathLine(.symbol(y), formula)]),
+            Step("Write the formula", "Put your value of k back into the equation.", [MathLine(.symbol(y), formula)]),
         ]
 
         // What's asked for: the other letter, at the value given after the first pair.

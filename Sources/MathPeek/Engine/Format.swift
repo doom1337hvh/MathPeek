@@ -21,12 +21,23 @@ enum Format {
             func isSurdOrImaginary(_ term: Expr) -> Bool {
                 if term.contains("i") { return true }
                 let factors: [Expr] = if case .multiply(let parts) = term { parts } else { [term] }
-                return factors.contains { if case .power(.number, let e) = $0, e.number?.rational?.isInteger == false { true } else { false } }
+                // (√16 + 2 is as it was written: its root is a whole number.)
+                return factors.contains { if case .power(.number, let e) = $0, e.number?.rational?.isInteger == false { Simplify.run($0).number == nil } else { false } }
+            }
+            /// Numbers and nothing else, which stay in the order they were written: −11 + 5.
+            func isNumbers(_ term: Expr) -> Bool {
+                switch term {
+                case .number: true
+                case .add(let parts), .multiply(let parts): parts.allSatisfy(isNumbers)
+                case .power(let base, let index): isNumbers(base) && isNumbers(index)
+                default: false
+                }
             }
             if terms.allSatisfy({ $0.symbols.subtracting(["i"]).isEmpty }), terms.contains(where: isSurdOrImaginary),
                let index = terms.lastIndex(where: { $0.number != nil }) {
                 terms.insert(terms.remove(at: index), at: 0)
-            } else if signedText(terms[0]).0, let positive = terms.firstIndex(where: { !signedText($0).0 }) {
+            } else if signedText(terms[0]).0, !terms.allSatisfy(isNumbers), let positive = terms.firstIndex(where: { !signedText($0).0 }), terms[positive] != .symbol("C") || positive != terms.count - 1 {
+                // (But −cos x + C: a constant of integration goes last.)
                 // x − 3 rather than −3 + x
                 terms.insert(terms.remove(at: positive), at: 0)
             }
@@ -112,6 +123,10 @@ enum Format {
         var numerator = joined(top, leadingNumber: topNumber, bracketLastFunction: hasDenominator)
         if numerator.isEmpty { numerator = "1" }
         guard hasDenominator else { return numerator }
+        // ln(5)/ln(2), not ln(5)/(ln 2).
+        if bottom.count == 1, bottomNumber.isEmpty, case .function(let function, let argument) = bottom[0], function != .abs {
+            return numerator + "/" + functionName(function) + "(" + angleText(function, argument) + ")"
+        }
         let denominatorParts = joined(bottom, leadingNumber: bottomNumber)
         let needsBrackets = bottom.count + (bottomNumber.isEmpty ? 0 : 1) > 1
             || (bottom.count == 1 && bottomNumber.isEmpty && !isAtomic(bottom[0]) && !denominatorParts.hasPrefix("(")
@@ -135,14 +150,19 @@ enum Format {
         for (index, factor) in factors.enumerated() {
             var piece = text(factor)
             if bracketLastFunction, index == factors.count - 1, case .function(let function, let argument) = factor, function != .abs {
-                piece = functionName(function) + "(" + text(argument) + ")"
+                // (The bars of ln|x| do for brackets.)
+                piece = if case .function(.abs, _) = argument { functionName(function) + text(argument) } else { functionName(function) + "(" + angleText(function, argument) + ")" }
             }
             if case .add = factor { piece = "(" + piece + ")" }
-            if case .function = factor, !result.isEmpty {
+            // (2y dy/dx: a derivative stands a little apart from what multiplies it.)
+            let isNamed = if case .symbol(let name) = factor { name.count > 2 && name.contains("/") } else { false }
+            if case .function = factor, !result.isEmpty { result += " " + piece; continue }
+            if isNamed, !result.isEmpty {
                 result += " " + piece
                 continue
             }
-            let numberToPower = { if case .power(.number, let e) = factor, e.number?.rational?.isInteger == true { true } else { false } }()
+            // (2x × 2^(x²) too: written close it's 2 times x times 2.)
+            let numberToPower = { if case .power(.number, let e) = factor, e.number?.rational?.isInteger == true || !e.symbols.isEmpty { true } else { false } }()
             if arithmetic, !result.isEmpty, piece.hasPrefix("(") {
                 result += " × " + piece
             } else if numberToPower, !result.isEmpty {
@@ -164,10 +184,21 @@ enum Format {
         if exponent == .half { return "√" + wrapped(base, forRoot: true) }
         if exponent == .fraction(1, 3) { return "∛" + wrapped(base, forRoot: true) }
         if let n = exponent.number?.integer, n >= 0 {
+            // sin²x, not (sin x)²
+            if case .function(let function, let argument) = base, function.takesAngle {
+                let written = functionText(function, argument), name = functionName(function)
+                return name + superscript(n) + String(written.dropFirst(name.count + (isAtomic(argument) && argument.number == nil ? 1 : 0)))
+            }
             return wrapped(base) + superscript(n)
         }
         let exponentText = isAtomic(exponent) ? text(exponent) : "(" + text(exponent) + ")"
         return wrapped(base) + "^" + exponentText
+    }
+
+    /// What's inside a function, with its ° where that's what the angle is in: sin(35°)/cos(35°).
+    private static func angleText(_ function: MathFunction, _ argument: Expr) -> String {
+        if function.takesAngle, MathSettings.angles == .degrees, case .number = argument { return text(argument) + "°" }
+        return text(argument)
     }
 
     private static func functionText(_ function: MathFunction, _ argument: Expr) -> String {
@@ -186,13 +217,14 @@ enum Format {
         case .asin: "sin⁻¹"
         case .acos: "cos⁻¹"
         case .atan: "tan⁻¹"
+        case .csc: "cosec"
         default: function.rawValue
         }
     }
 
     private static func wrapped(_ expr: Expr, forRoot: Bool = false, forDenominator: Bool = false) -> String {
         if isAtomic(expr) { return text(expr) }
-        if forRoot, case .multiply(let factors) = expr, factors.allSatisfy({ isAtomic($0) }) { return text(expr) }
+        if forRoot, case .multiply(let factors) = expr, factors.allSatisfy({ isAtomic($0) }), factors.filter({ $0.number != nil }).count < 2 { return text(expr) }
         return "(" + text(expr) + ")"
     }
 
@@ -240,7 +272,10 @@ enum Format {
             formatter.maximumFractionDigits = 10
             formatter.usesGroupingSeparator = grouped && !forCopying
         }
-        return formatter.string(from: NSNumber(value: rounded == 0 ? 0 : rounded)) ?? "\(rounded)"
+        let written = formatter.string(from: NSNumber(value: rounded == 0 ? 0 : rounded)) ?? "\(rounded)"
+        // 1.2 × 10²⁰ as it's written by hand (and 1.2e20 where it's to be pasted into something that reads numbers).
+        guard !forCopying, let e = written.firstIndex(of: "e"), let index = Int(written[written.index(after: e)...].replacingOccurrences(of: "−", with: "-")) else { return written }
+        return (written[..<e] == "1" ? "10" : written[..<e] + " × 10") + superscript(index)
     }
 
     // MARK: LaTeX
@@ -358,7 +393,7 @@ private extension Expr {
     /// x or x² — written straight after other letters.
     var isSimplePower: Bool {
         switch self {
-        case .symbol: true
+        case .symbol(let name): name.count == 1
         case .power(.symbol, .number): true
         default: false
         }

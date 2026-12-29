@@ -19,9 +19,11 @@ struct MathLine: Sendable, Hashable {
         self.suffix = suffix
     }
 
+    /// Whether what comes after the number goes straight after it: 30°, 65%, 80p.
+    static func isHardUp(_ suffix: String) -> Bool { ["°", "%", "p", "°C", "°F"].contains(suffix) }
+
     var text: String {
-        // A degree sign goes straight after the number.
-        parts.map(Format.text).joined(separator: " \(relation) ") + (suffix.map { $0 == "°" ? $0 : " " + $0 } ?? "")
+        parts.map(Format.text).joined(separator: " \(relation) ") + (suffix.map { Self.isHardUp($0) ? $0 : " " + $0 } ?? "")
     }
 
     var latex: String {
@@ -30,7 +32,7 @@ struct MathLine: Sendable, Hashable {
         if let suffix {
             // "(mod 13)" has its own command.
             let modulus = suffix.filter(\.isNumber)
-            ending = suffix == "°" ? "^\\circ" : (suffix.hasPrefix("(mod") && !modulus.isEmpty ? " \\pmod{\(modulus)}" : " \\text{ \(suffix)}")
+            ending = suffix == "°" ? "^\\circ" : suffix == "%" ? "\\%" : suffix == "°C" || suffix == "°F" ? "^\\circ\\text{\(suffix.last!)}" : (suffix.hasPrefix("(mod") && !modulus.isEmpty ? " \\pmod{\(modulus)}" : " \\text{ \(suffix)}")
         }
         return parts.map(Format.latex).joined(separator: " \(relation) ") + ending
     }
@@ -42,12 +44,28 @@ struct Step: Sendable, Identifiable, Hashable {
     var title: String
     var explanation: String
     var lines: [MathLine]
+    /// For someone still trying it, where the title or the explanation says what it comes to:
+    /// what to do, and how, and nothing of the result.
+    var hint: (title: String?, how: String?)?
 
     init(_ title: String, _ explanation: String = "", _ lines: [MathLine] = []) {
         self.title = title
         self.explanation = explanation
         self.lines = lines
     }
+
+    /// `title` and `how`: said in place of the title and the explanation. Nil keeps the one there is.
+    func hinted(_ title: String? = nil, _ how: String? = nil) -> Step {
+        var step = self
+        step.hint = (title, how)
+        return step
+    }
+
+    /// What to say to someone who's trying it.
+    var asked: (title: String, how: String) { (hint?.title ?? title, hint?.how ?? explanation) }
+
+    static func == (a: Step, b: Step) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 /// A graph worth showing alongside: the functions of `variable`, with points to mark.
@@ -85,14 +103,20 @@ struct Solution: Sendable {
         if let answerSets {
             return answerSets.map { $0.map(\.text).joined(separator: ", ") }.joined(separator: " or ")
         }
-        return answers.map(\.text).joined(separator: answers.count > 2 ? ", " : " or ")
+        return answers.map(\.text).joined(separator: answers.count > 2 || areOfDifferentThings ? ", " : " or ")
     }
 
     var answerLatex: String {
         if let answerSets {
             return answerSets.map { $0.map(\.latex).joined(separator: ", ") }.joined(separator: " \\text{ or } ")
         }
-        return answers.map(\.latex).joined(separator: answers.count > 2 ? ", \\quad " : " \\text{ or } ")
+        return answers.map(\.latex).joined(separator: answers.count > 2 || areOfDifferentThings ? ", \\quad " : " \\text{ or } ")
+    }
+
+    /// "x₁ = 2.1" and "x₂ = 2.3", or f(0) and f(1), are both true: only values of one thing are one or the other.
+    private var areOfDifferentThings: Bool {
+        guard answers.count == 2, answers.allSatisfy({ $0.parts.count == 2 && ($0.relation == "=" || $0.relation == "≈") && !$0.parts[0].symbols.isEmpty }) else { return false }
+        return answers[0].parts[0] != answers[1].parts[0]
     }
 
     /// All of it as plain text: question, working and answer, for pasting into notes.

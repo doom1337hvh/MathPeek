@@ -50,11 +50,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch action {
             case .read: self?.reader.readByPointer()
             case .copyAnswer: self?.bubble.copy()
+            case .closeAnswer: self?.reader.close()
             }
         }
         reader.showWorking = { [weak self] solutions, selected in
             guard let self else { return }
             learn.show(solutions, selected: selected, angles: prefs.angles)
+        }
+        reader.showTrying = { [weak self] solution, step in
+            guard let self else { return }
+            learn.show([solution], selected: 0, angles: prefs.angles, trying: step)
         }
         // Each answer shown by the pointer goes into the history.
         bubble.onAnswer = { [weak self] content in
@@ -71,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubble.onCopyAvailable = { [weak self] available in
             // A README clip leaves ⌘C to whoever is using the Mac.
             self?.hotkeys.set(available && !DemoStage.isFilming ? .copy : nil, for: .copyAnswer)
+        }
+        bubble.onCloseAvailable = { [weak self] available in
+            self?.hotkeys.set(available && !DemoStage.isFilming ? .escape : nil, for: .closeAnswer)
         }
         learn.showSettings = { [weak self] in self?.settings.show() }
         settings.onResignedKey = { [weak self] in self?.recorder.stop() }
@@ -169,12 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let cubic = solve(tour[0]) else { return }
             bubble.show(.answer(sum: "Solve for x · " + cubic.question.text, answer: cubic.answerText, detail: nil,
                                 copy: cubic.answerText, math: cubic.answers),
-                        at: center, for: 60, action: { [weak self] in self?.learn.show(cubic, angles: .degrees) })
+                        at: center, for: 60, action: { [weak self] _ in self?.learn.show(cubic, angles: .degrees) })
         case "bubble-list":
             let solutions = worksheet.compactMap(solve)
             let rows = solutions.enumerated().map { BubbleRow(question: LearnModel.summary($1), answer: $1.answerText, isNearest: $0 == 1) }
             bubble.show(.list(rows: rows, copy: ""), at: center, for: 60,
-                        action: { [weak self] in self?.learn.show(solutions, selected: 1, angles: .degrees) })
+                        action: { [weak self] row in self?.learn.show(solutions, selected: row ?? 1, angles: .degrees) })
         default:
             break
         }

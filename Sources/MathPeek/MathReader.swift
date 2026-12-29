@@ -11,7 +11,7 @@ final class MathReader {
     private var task: Task<Void, Never>?
     /// Looking over the screens for problems to highlight, and what's been found so far.
     private var scan: Task<Void, Never>?
-    private var spotted: [[Solution]] = []
+    private var spotted: [(solutions: [Solution], frame: CGRect)] = []
     /// What was made out, drawn over the screen, when that's turned on in Settings.
     private let overlay = SeenOverlay()
     private var watch: Task<Void, Never>?
@@ -21,6 +21,9 @@ final class MathReader {
     private var bubbleState = BubbleState.coming
     /// Opens the working: every problem found, and which to show first.
     var showWorking: (([Solution], Int) -> Void)?
+    /// Opens the working of a question that's being tried, with the steps from this one on covered.
+    var showTrying: ((Solution, Int) -> Void)?
+    private lazy var teacher = Teacher(prefs: prefs)
 
     init(prefs: Preferences, access: ScreenAccess, bubble: AnswerBubble) {
         self.prefs = prefs
@@ -46,21 +49,24 @@ final class MathReader {
     func readChosenArea() {
         guard hasAccess(showingAt: NSEvent.mouseLocation) else { return }
         scan?.cancel()
+        // (An answer still being worked out would come up under the picker, for the last sum.)
+        task?.cancel()
         spotted = []
         clearOverlay()
+        bubble.hide()
         picker.pick { [weak self] picked in
             guard let self else { return }
             self.scan?.cancel()
             self.clearOverlay()
             switch picked {
             case .area(let rect):
-                self.read(rect, focus: CGPoint(x: rect.midX, y: rect.midY), bubbleAt: NSEvent.mouseLocation)
+                self.read(rect, focus: CGPoint(x: rect.midX, y: rect.midY), bubbleAt: NSEvent.mouseLocation, beside: rect)
             case .point(let point):
                 self.readAround(point)
             case .spot(let number):
                 guard self.spotted.indices.contains(number) else { return }
                 self.task?.cancel()
-                self.show(.solved(self.spotted[number], primary: 0), at: NSEvent.mouseLocation)
+                self.show(.solved(self.spotted[number].solutions, primary: 0), at: NSEvent.mouseLocation, beside: self.spotted[number].frame)
             case nil:
                 break
             }
@@ -80,12 +86,11 @@ final class MathReader {
                 guard let self, !Task.isCancelled, self.picker.isPicking else { return }
                 if let seen = seen?.seen { self.overlay.show(seen, over: frame, outlined: false) }
                 let first = self.spotted.count
-                self.spotted += found.map(\.solutions)
                 // From the top-left of the screen, to global coordinates.
-                self.picker.highlight(found.enumerated().map { index, spot in
-                    (first + index, CGRect(x: frame.minX + spot.box.minX, y: frame.maxY - spot.box.maxY,
-                                           width: spot.box.width, height: spot.box.height))
-                })
+                self.spotted += found.map { spot in
+                    (spot.solutions, CGRect(x: frame.minX + spot.box.minX, y: frame.maxY - spot.box.maxY, width: spot.box.width, height: spot.box.height))
+                }
+                self.picker.highlight((first..<self.spotted.count).map { ($0, self.spotted[$0].frame) })
             }
         }
     }
@@ -102,6 +107,13 @@ final class MathReader {
         scan?.cancel()
         task?.cancel()
         clearOverlay()
+        bubble.hide()
+    }
+
+    /// Esc: closes the answer, or gives up on one that's still being read.
+    func close() {
+        task?.cancel()
+        if bubbleState == .coming { clearOverlay() }
         bubble.hide()
     }
 
@@ -147,7 +159,7 @@ final class MathReader {
         read(rect, wide: CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side), focus: point, bubbleAt: point)
     }
 
-    private func read(_ rect: CGRect, wide: CGRect? = nil, focus: CGPoint, bubbleAt anchor: CGPoint) {
+    private func read(_ rect: CGRect, wide: CGRect? = nil, focus: CGPoint, bubbleAt anchor: CGPoint, beside: CGRect? = nil) {
         guard hasAccess(showingAt: anchor) else { return }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(focus) }) ?? NSScreen.main,
               let area = ScreenArea(rect, focus: focus, on: screen) else { return }
@@ -155,7 +167,13 @@ final class MathReader {
         task?.cancel()
         clearOverlay()
         if prefs.showsWhatItSees { showWhatWasSeen(in: area, over: rect.intersection(screen.frame).integral) }
-        bubble.prepare(at: anchor)
+        if TextRecogniser.isReady {
+            bubble.prepare(at: anchor, beside: beside)
+        } else {
+            bubble.show(.message(symbol: "hourglass", title: "Getting ready to read",
+                                 detail: "macOS does this after an update, and it can take half a minute. The answer will follow."),
+                        at: anchor, beside: beside, for: 60)
+        }
         let options = ReadOptions(angles: prefs.angles, useModel: prefs.useAppleIntelligence)
         task = Task { [weak self] in
             // Off the main thread: text recognition takes a moment.
@@ -163,30 +181,31 @@ final class MathReader {
                 await ScreenReader.read(area, wide: around, options)
             }.value
             guard let self, !Task.isCancelled else { return }
-            self.show(reading, at: anchor)
+            self.show(reading, at: anchor, beside: beside)
         }
     }
 
-    private func show(_ reading: Reading, at anchor: CGPoint) {
+    /// `beside`: where the maths is, if that's known, to put the bubble next to.
+    private func show(_ reading: Reading, at anchor: CGPoint, beside: CGRect? = nil) {
         // With what was made out drawn on screen, every bubble stays at least as long as an
         // answer does, so the two can be looked at together.
         bubbleState = .showing
         bubble.minimumSeconds = prefs.showsWhatItSees ? prefs.answerSeconds : 0
         switch reading {
         case .solved(let solutions, let primary) where solutions.count > 1:
-            let open: () -> Void = { [weak self] in self?.showWorking?(solutions, primary) }
+            let open: (Int?) -> Void = { [weak self] row in self?.showWorking?(solutions, row ?? primary) }
             let rows = solutions.enumerated().map { index, solution in
                 BubbleRow(question: summary(of: solution), answer: solution.answers.isEmpty ? (solution.note ?? "No solution") : answer(of: solution),
                           isNearest: index == primary)
             }
             let copy = solutions.enumerated().map { "\($0 + 1). \(copyText($1))" }.joined(separator: "\n")
-            bubble.show(.list(rows: Array(rows.prefix(6)), copy: copy), at: anchor, for: prefs.answerSeconds + 2, action: open)
+            bubble.show(.list(rows: Array(rows.prefix(6)), copy: copy), at: anchor, beside: beside, for: prefs.answerSeconds + 2, action: open)
         case .solved(let solutions, _):
             let solution = solutions[0]
-            let open: () -> Void = { [weak self] in self?.showWorking?(solutions, 0) }
+            let open: (Int?) -> Void = { [weak self] _ in self?.showWorking?(solutions, 0) }
             guard !solution.answers.isEmpty else {
                 bubble.show(.problem(sum: summary(of: solution), message: solution.note ?? "No solution"),
-                            at: anchor, for: prefs.answerSeconds, action: open)
+                            at: anchor, beside: beside, for: prefs.answerSeconds, action: open)
                 return
             }
             let detail = [solution.approximation, solution.note.flatMap { $0.hasPrefix("C is") ? nil : $0 }]
@@ -197,29 +216,34 @@ final class MathReader {
             if case .diagram = solution.problem.kind, let line = solution.answers.first, let size = line.parts.last { math = [MathLine(size, suffix: line.suffix)] }
             bubble.show(.answer(sum: summary(of: solution), answer: answer(of: solution),
                                 detail: detail.isEmpty ? nil : detail, copy: copyText(solution), math: math),
-                        at: anchor, for: prefs.answerSeconds, action: open)
+                        lesson: teacher.lesson(for: solution, question: summary(of: solution)) { [weak self] step in self?.showTrying?(solution, step) },
+                        at: anchor, beside: beside, for: prefs.answerSeconds, action: open)
         case .unsolved(let text):
             bubble.show(.message(symbol: "questionmark.circle", title: "Can't work that out yet",
                                  detail: "MathPeek read “\(text)” but doesn't know how to solve it."),
-                        at: anchor, for: 5)
+                        at: anchor, beside: beside, for: 5)
         case .words:
             let hint = prefs.useAppleIntelligence || !Tutor.isAvailable ? "" : " Use Apple Intelligence, in Settings, can read more of them."
             bubble.show(.message(symbol: "questionmark.circle", title: "Can't read this question",
                                  detail: "MathPeek couldn't turn these words into maths." + hint),
-                        at: anchor, for: 5)
+                        at: anchor, beside: beside, for: 5)
         case .unclear:
             bubble.show(.message(symbol: "questionmark.circle", title: "Can't read that clearly",
                                  detail: "Part of it is too small or too close together to make out. Zoom in and try again."),
-                        at: anchor, for: 5)
+                        at: anchor, beside: beside, for: 5)
+        case .cutOff:
+            bubble.show(.message(symbol: "questionmark.circle", title: "Can't read that clearly",
+                                 detail: "The area cuts through the sum. Drag a little wider and try again."),
+                        at: anchor, beside: beside, for: 5)
         case .noMaths:
             let near = prefs.areaMode == .drag ? "in that area" : "near the pointer"
             bubble.show(.message(symbol: "questionmark.circle", title: "No maths found",
                                  detail: "There's nothing to work out \(near)."),
-                        at: anchor, for: 3)
+                        at: anchor, beside: beside, for: 3)
         case .failed(let reason):
             bubble.show(.message(symbol: "exclamationmark.triangle", title: "Couldn't read that",
                                  detail: reason),
-                        at: anchor, for: 6)
+                        at: anchor, beside: beside, for: 6)
         }
     }
 
@@ -262,7 +286,7 @@ final class MathReader {
         } else {
             bubble.show(.message(symbol: "lock.shield", title: title,
                                  detail: "To read the maths on screen. Click here to open System Settings, turn on MathPeek, then press the shortcut again."),
-                        at: anchor, for: 10, action: { [weak self] in self?.access.openSettings() })
+                        at: anchor, for: 10, action: { [weak self] _ in self?.access.openSettings() })
         }
         return false
     }

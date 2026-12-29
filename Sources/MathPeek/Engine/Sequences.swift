@@ -10,7 +10,7 @@ enum Sequences {
 
     /// Every match of a pattern, as its captured groups.
     private static func matches(_ pattern: String, in text: String) -> [[String?]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } }
         }
@@ -131,14 +131,14 @@ enum Sequences {
         if Set(first).count == 1, let d = first.first {
             guard let start = values[0] - d else { return nil }
             let rule = Simplify.run(.add([.multiply([number(d), n]), number(start)]))
-            var steps = [Step("Find the differences", "Each term is \(Format.number(.exact(d))) more than the one before: the differences are \(show(first)).")]
+            var steps = [Step("Find the differences", "Each term is \(Format.number(.exact(d.numerator < 0 ? d.negated : d))) \(d.numerator < 0 ? "less" : "more") than the one before: the differences are \(show(first)).").hinted(nil, "Take each term from the next one.")]
             steps.append(Step("Start with \(Format.text(Simplify.run(.multiply([number(d), n]))))",
-                              "A sequence that goes up by \(Format.number(.exact(d))) each time is based on the \(Format.number(.exact(d))) times table."))
+                              "A sequence that goes up by \(Format.number(.exact(d))) each time is based on the \(Format.number(.exact(d))) times table.").hinted("Write the part with n in it", "How much the sequence goes up by each time goes in front of n. If it goes down, that number is a minus."))
             if !start.isZero {
                 let table = (1...min(values.count, 4)).compactMap { (Rational($0) * d).map { Format.number(.exact($0)) } }
                 steps.append(Step("Compare with the sequence",
                                   "\(table.joined(separator: ", ")) against \(show(Array(values.prefix(4)))): each term is \(Format.number(.exact(start.numerator < 0 ? start.negated : start))) \(start.numerator < 0 ? "less" : "more").",
-                                  [MathLine(rule)]))
+                                  [MathLine(rule)]).hinted("Compare that with the sequence", "Put n = 1, 2, 3 into the part you have. What must you add or take away each time to get the real terms?"))
             }
             return finish(rule, steps)
         }
@@ -156,14 +156,14 @@ enum Sequences {
             let squared = Simplify.run(.multiply([number(a), .power(n, .two)]))
             let rule = Simplify.run(.add([squared, .multiply([number(b), n]), number(c)]))
             var steps = [
-                Step("Find the differences", "First differences: \(show(first)). Second differences: \(show(second))."),
+                Step("Find the differences", "First differences: \(show(first)). Second differences: \(show(second)).").hinted(nil, "Take each term from the next one, then do the same again with the numbers you get."),
                 Step("Halve the second difference", "The second differences are all \(Format.number(.exact(dd))), so the sequence is quadratic and starts with \(Format.text(squared)).",
-                     [MathLine(squared)]),
+                     [MathLine(squared)]).hinted(nil, "Half of it is the number that goes in front of n²."),
             ]
             if !(b.isZero && c.isZero) {
                 let rest = Simplify.run(.add([.multiply([number(b), n]), number(c)]))
                 steps.append(Step("Take \(Format.text(squared)) away from each term", "What's left is \(show(left)), which has nth term \(Format.text(rest)).",
-                                  [MathLine(rule)]))
+                                  [MathLine(rule)]).hinted(nil, b.isZero ? "Work it out for n = 1, 2, 3 first. Then add on what's left." : "Work it out for n = 1, 2, 3 first. What's left goes up evenly, so find its nth term and add that on."))
             }
             return finish(rule, steps)
         }
@@ -175,9 +175,9 @@ enum Sequences {
                 let rule = Expr.multiply([number(values[0]), .power(number(r), .add([n, .minusOne]))])
                 let shown: Expr = values[0] == Rational(1) ? .power(number(r), .add([n, .minusOne])) : rule
                 let steps = [
-                    Step("Find how the terms change", "Each term is \(Format.number(.exact(r))) times the one before, so the sequence is geometric."),
+                    Step("Find how the terms change", "Each term is \(Format.number(.exact(r))) times the one before, so the sequence is geometric.").hinted(nil, "Divide each term by the one before."),
                     Step("Start from the first term", "The first term is \(Format.number(.exact(values[0]))), multiplied by \(Format.number(.exact(r))) once for each step after it.",
-                         [MathLine(shown)]),
+                         [MathLine(shown)]).hinted(nil, "Multiply it by the ratio once for each step after it. The nth term is n − 1 steps on."),
                 ]
                 let next = (values[values.count - 1] * r).map { Format.number(.exact($0)) } ?? ""
                 return Solution(problem: problem, question: MathLine(listed), task: "Find the nth term", answers: [MathLine(shown)],

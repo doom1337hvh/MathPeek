@@ -4,7 +4,7 @@ import Foundation
 /// `Worded.problem` has nothing to say.
 enum WordedTopics {
     static func problem(_ text: String) -> Problem? {
-        WordedNumber.problem(text) ?? WordedAlgebra.problem(text) ?? WordedGraphs.problem(text)
-            ?? WordedMensuration.problem(text) ?? WordedStatistics.problem(text) ?? WordedProbability.problem(text)
+        SumWords.problem(text) ?? WordedNumber.problem(text) ?? WordedAlgebra.problem(text) ?? WordedGraphs.problem(text)
+            ?? WordedMensuration.problem(text) ?? WordedStatistics.problem(text) ?? WordedProbability.problem(text) ?? ThenWork.problem(text)
     }
 }

@@ -14,6 +14,15 @@ enum MathFunction: String, Hashable, Sendable, CaseIterable {
     /// Trigonometric functions take angles, so degrees matter.
     var takesAngle: Bool { [.sin, .cos, .tan, .sec, .csc, .cot].contains(self) }
     var givesAngle: Bool { [.asin, .acos, .atan].contains(self) }
+    /// sin⁻¹ for sin, and so on.
+    var inverse: MathFunction? {
+        switch self {
+        case .sin: .asin
+        case .cos: .acos
+        case .tan: .atan
+        default: nil
+        }
+    }
 }
 
 enum AngleUnit: String, Sendable, CaseIterable {
@@ -24,6 +33,8 @@ enum AngleUnit: String, Sendable, CaseIterable {
 /// Settings a calculation runs with, set for the duration of one problem.
 enum MathSettings {
     @TaskLocal static var angles: AngleUnit = .degrees
+    /// Whether an e in what's being read is a letter like any other ("Solve 5e = 20"), not 2.718…
+    @TaskLocal static var eIsLetter = false
 }
 
 /// A mathematical expression. Subtraction is adding −1 × something, and division is
@@ -89,6 +100,16 @@ indirect enum Expr: Hashable, Sendable {
         }
     }
 
+    /// Whether a sin, cos, tan or one of their relations is left in it.
+    var containsTrig: Bool {
+        switch self {
+        case .function(let function, let argument): ![.ln, .log, .abs].contains(function) || argument.containsTrig
+        case .add(let parts), .multiply(let parts): parts.contains { $0.containsTrig }
+        case .power(let base, let exponent): base.containsTrig || exponent.containsTrig
+        default: false
+        }
+    }
+
     var containsFunction: Bool {
         switch self {
         case .number, .constant, .symbol: false
@@ -150,16 +171,19 @@ indirect enum Expr: Hashable, Sendable {
         return result
     }
 
+    private static func over(_ top: Double, _ bottom: Double) -> Double { Swift.abs(bottom) < 1e-14 ? .nan : top / bottom }
+
     static func apply(_ function: MathFunction, _ x: Double) -> Double {
         let toRadians = MathSettings.angles == .degrees ? Double.pi / 180 : 1
         let fromRadians = 1 / toRadians
         switch function {
         case .sin: return Foundation.sin(x * toRadians)
         case .cos: return Foundation.cos(x * toRadians)
-        case .tan: return Foundation.tan(x * toRadians)
-        case .sec: return 1 / Foundation.cos(x * toRadians)
-        case .csc: return 1 / Foundation.sin(x * toRadians)
-        case .cot: return 1 / Foundation.tan(x * toRadians)
+        // (tan 90° has no value: the cosine it's divided by is nought, which comes out here as 6 × 10⁻¹⁷.)
+        case .tan: return over(Foundation.sin(x * toRadians), Foundation.cos(x * toRadians))
+        case .sec: return over(1, Foundation.cos(x * toRadians))
+        case .csc: return over(1, Foundation.sin(x * toRadians))
+        case .cot: return over(Foundation.cos(x * toRadians), Foundation.sin(x * toRadians))
         case .asin: return Foundation.asin(x) * fromRadians
         case .acos: return Foundation.acos(x) * fromRadians
         case .atan: return Foundation.atan(x) * fromRadians

@@ -102,13 +102,13 @@ enum WordedAlgebra {
 
     /// The groups of the first match: the whole match first.
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
         }
@@ -793,7 +793,7 @@ enum WordedAlgebra {
     /// "G is directly proportional to the square root of H. G : H = 3 : 2 when H = 16.
     /// Work out G : H when H = 100"
     private static func proportionalRatio(_ text: String) -> Problem? {
-        guard let rule = groups(#"\b([A-Za-z]) is (directly |inversely )?proportional to (the square root of |the square of |the cube of |the cube root of )?([A-Za-z])\b"#, in: text) else { return nil }
+        guard !Proportion.goesOn(text), let rule = groups(#"\b([A-Za-z]) is (directly |inversely )?proportional to (the square root of |the square of |the cube of |the cube root of )?([A-Za-z])\b"#, in: text) else { return nil }
         let g = rule[1], h = rule[4], inverse = rule[2].lowercased().hasPrefix("inverse")
         let pattern = "\\b\(g) ?: ?\(h) ?= ?(\\d+(?:\\.\\d+)?) ?: ?(\\d+(?:\\.\\d+)?),? when \(h) ?= ?(\\d+(?:\\.\\d+)?)\\b"
         guard g != h, let given = groups(pattern, in: text),
@@ -1027,6 +1027,8 @@ enum WordedAlgebra {
             leftOver.append(rest)
         }
         guard !definitions.isEmpty else { return nil }
+        // ("Find f(2) and solve f(x) = 9": two things to do, and what follows does one.)
+        guard !has(#"\b(?:find|work out|calculate|write down|express)\b[^.?]*\b(?:and|then|hence)\b[^.?]*\b(?:solve|find|work out|calculate|write down)\b"#, asked.joined(separator: "\n")) else { return nil }
         let constants = definitions.values.reduce(into: Set<String>()) { $0.formUnion($1.symbols) }.subtracting(["x"])
         guard constants.count <= 1 else { return nil }
         let question = asked.joined(separator: " ")
@@ -1539,7 +1541,7 @@ enum WordedAlgebra {
     /// Where the equation is given, the formula has to fit it: a formula misread fits it only by chance.
     private static func iteration(_ text: String) -> Problem? {
         // xₙ₊₁ as written, or with its n lost after "iteration formula": "X+1 =".
-        guard let formula = groups(#"\bx ?(?:n ?\+ ?1|_\{?n ?\+ ?1\}?|ₙ₊₁) ?= ?(.+?)(?= (?:twice|once|(?:two|three|four|five|six|\d+) times|with|to find|starting|and find|find)\b|,|$)"#, in: text)
+        guard let formula = groups(#"\bx ?(?:n ?\+ ?1|_[{(]?n ?\+ ?1[})]?|ₙ₊₁) ?= ?(.+?)(?= (?:twice|once|(?:two|three|four|five|six|\d+) times|with|to find|starting|and find|find)\b|,|$)"#, in: text)
                 ?? groups(#"\biteration formula x ?\+ ?1 ?= ?(.+?)(?= (?:twice|once|(?:two|three|four|five|six|\d+) times|with|to find|starting|and find|find)\b|,|$)"#, in: text) else { return nil }
         let written = formula[1].lowercased().replacingOccurrences(of: #"x ?n(?![a-z])|x_\{?n\}?|xₙ"#, with: "x", options: .regularExpression)
         let literal = Parser.expression(written).flatMap { $0.symbols == ["x"] ? $0 : nil }
@@ -1551,7 +1553,8 @@ enum WordedAlgebra {
                 if !match[1].isEmpty { return Int(match[1]) }
                 return ["₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"].firstIndex(of: match[2]).map { $0 + 1 }
             }
-            guard let last = indices.last, indices == Array(1...last) else { return nil }
+            // ("x₁, x₂ and x,": there's another after them that wasn't read.)
+            guard let last = indices.last, indices == Array(1...last), !has(#"\band x ?(?:[.,;]|$)"#, text) else { return nil }
             times = last
             listAll = true
         }
@@ -2364,6 +2367,7 @@ enum WordedAlgebra {
     /// f = 10. Give your answer correct to 3 significant figures." A proportion whose pair of
     /// values is on a line of its own, and the value asked for rounded the way it's asked.
     private static func proportionValue(_ lines: [String], _ text: String) -> Problem? {
+        guard !Proportion.goesOn(text) else { return nil }
         let rules = every(#"(?<![A-Za-z])([A-Za-z]) ?is (directly |inversely )?proportional to (the square root of |the square of |the cube of |the cube root of )?(√ ?)?([A-Za-z])(?: ?\^ ?\(?(\d)\)?|([²³])|([23])(?!\d|\.\d))?(?![A-Za-z^])"#, in: text)
         guard rules.count == 1, var rule = rules.first, every(#"proportional|\bvaries\b|∝"#, in: text).count == 1 else { return nil }
         // (Where the same lines also ask for the equation, there are two questions here and no telling which is meant.)
@@ -2687,7 +2691,7 @@ enum WordedAlgebra {
         case let ("v", u?, nil, a?, t?, nil):
             guard let at = a * t, let end = u + at else { return nil }
             answer = end
-            lead = [Step("Use v = u + at", "", [MathLine(.symbol("v"), .add([n(u), .multiply([n(a), n(t)])]), n(end))])]
+            lead = [Step("Use v = u + at", "It has the letter you want and the three you know. Put them in.", [MathLine(.symbol("v"), .add([n(u), .multiply([n(a), n(t)])]), n(end))])]
         case let ("a", u?, v?, nil, t?, nil):
             guard !t.isZero, let change = v - u, let rate = change / t else { return nil }
             answer = rate
@@ -2923,7 +2927,9 @@ enum WordedAlgebra {
     /// "Solve 20 − 5x ≤ 30", "n is an integer. −3 < 2n ≤ 7. Write down all the possible values of n."
     private static func inequality(_ lines: [String], _ text: String) -> Problem? {
         let wantsWhole = has(#"\b(?:integers?|whole numbers?)\b"#, text)
-        guard has(#"\bsolve\b"#, text) || wantsWhole, !has(#"error interval|nearest|decimal place|significant|rounded|truncated"#, text) else { return nil }
+        guard has(#"\bsolve\b"#, text) || wantsWhole, !has(#"error interval|nearest|decimal place|significant|rounded|truncated"#, text),
+              // (Only some of the whole numbers, or something worked out from them: not what this lists.)
+              !has("\(Inequalities.sorts)|\\b(?:sum|product|total|mean|difference|how many|number of)\\b|\\bvalues? of [a-z] ?[-+*/^²³]", text) else { return nil }
         // The one line with an inequality in it, after the word "solve" if it's on that line.
         var found: [(String, [String], [Expr])] = []
         for line in lines {
@@ -2947,7 +2953,9 @@ enum WordedAlgebra {
         guard numbers(in: text).count == numbers(in: written).count else { return nil }
         let name = Expr.symbol(x)
         func linear(_ e: Expr) -> (slope: Rational, constant: Rational)? {
-            guard let c = Simplify.run(e.substituting(x, with: .zero)).number?.rational,
+            // (|x − 3| and √x can pass for a straight line at a few places.)
+            guard let form = PolynomialForm(Simplify.expand(e), in: x), form.degree <= 1, form.coefficients.values.allSatisfy({ !$0.contains(x) }),
+                  let c = Simplify.run(e.substituting(x, with: .zero)).number?.rational,
                   let one = Simplify.run(e.substituting(x, with: .one)).number?.rational, let s = one - c,
                   let three = Simplify.run(e.substituting(x, with: .integer(3))).number?.rational,
                   let expected = (s * Rational(3)).flatMap({ $0 + c }), three == expected else { return nil }

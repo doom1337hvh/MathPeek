@@ -13,12 +13,14 @@ struct Ink: Sendable {
     /// How light each pixel is, rows from the top.
     private let pixels: [UInt8]
 
-    init?(_ image: CGImage) {
-        let width = image.width, height = image.height
+    /// `every`: only every so many pixels of it, across and down.
+    init?(_ image: CGImage, every step: Int = 1) {
+        let width = image.width / step, height = image.height / step
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
         else { return nil }
+        if step > 1 { context.interpolationQuality = .none }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let data = context.data else { return nil }
         self.width = width
@@ -27,10 +29,90 @@ struct Ink: Sendable {
         pixels = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * height))
     }
 
+    /// With nothing left in these boxes but the shade beside each.
+    func blank(_ boxes: [CGRect]) -> Ink {
+        var pixels = pixels
+        for box in boxes {
+            let x0 = max(Int(box.minX.rounded(.down)) - 1, 0), x1 = min(Int(box.maxX.rounded(.up)) + 1, width - 1)
+            let y0 = max(Int(box.minY.rounded(.down)) - 1, 0), y1 = min(Int(box.maxY.rounded(.up)) + 1, height - 1)
+            guard x0 < x1, y0 < y1 else { continue }
+            for y in y0...y1 {
+                let row = y * bytesPerRow, shade = pixels[row + min(x1 + 1, width - 1)]
+                for x in x0...x1 { pixels[row + x] = shade }
+            }
+        }
+        return Ink(self, pixels: pixels)
+    }
+
+    private init(_ ink: Ink, pixels: [UInt8]) {
+        width = ink.width
+        height = ink.height
+        bytesPerRow = ink.bytesPerRow
+        self.pixels = pixels
+    }
+
+    /// The picture without some of its patches of ink, each given by its box, as if they had never
+    /// been drawn: an integral sign and its limits, so that what's beside them is read on its own.
+    func without(_ patches: [CGRect]) -> Ink {
+        var pixels = pixels
+        for box in patches {
+            guard let (x0, y0, x1, y1) = bounds(box.insetBy(dx: -2, dy: -2)), let own = stroke(filling: box) else { continue }
+            let shade = UInt8(clamping: own.shade), left = Int(box.minX), top = Int(box.minY)
+            func isOwn(_ x: Int, _ y: Int) -> Bool {
+                let a = x - left, b = y - top
+                return a >= 0 && b >= 0 && a < own.width && b < own.height && own.cells[b * own.width + a]
+            }
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    // Its own ink, and the soft edge round it that isn't something else's ink.
+                    let isEdge = !isOwn(x, y) && abs(Int(self.pixels[y * bytesPerRow + x]) - own.shade) <= own.threshold
+                        && (isOwn(x - 1, y) || isOwn(x + 1, y) || isOwn(x, y - 1) || isOwn(x, y + 1) || isOwn(x - 1, y - 1) || isOwn(x + 1, y - 1) || isOwn(x - 1, y + 1) || isOwn(x + 1, y + 1))
+                    if isEdge || isOwn(x, y) { pixels[y * bytesPerRow + x] = shade }
+                }
+            }
+        }
+        return Ink(self, pixels: pixels)
+    }
+
+    /// The patch of ink that fills `box` from side to side and top to bottom, without whatever else
+    /// reaches into the box: its pixels, and where each row of it starts and ends and in how many runs.
+    func stroke(filling box: CGRect) -> (cells: [Bool], width: Int, height: Int, left: [Int], right: [Int], runs: [Int], shade: Int, threshold: Int)? {
+        guard let (x0, y0, x1, y1) = bounds(box), let (bx0, by0, bx1, by1) = bounds(box.insetBy(dx: -box.height, dy: -box.height * 0.5)) else { return nil }
+        let w = x1 - x0, h = y1 - y0, (shade, contrast) = background(x0: bx0, y0: by0, x1: bx1, y1: by1)
+        guard contrast >= 40 else { return nil }
+        let threshold = max(Int(Double(contrast) * 0.4), 24)
+        var ink = [Bool](repeating: false, count: w * h)
+        for y in 0..<h { for x in 0..<w { ink[y * w + x] = abs(Int(pixels[(y0 + y) * bytesPerRow + x0 + x]) - shade) > threshold } }
+        for start in 0..<(w * h) where ink[start] {
+            var cells = [Bool](repeating: false, count: w * h), stack = [start]
+            var minX = w, maxX = -1, minY = h, maxY = -1
+            ink[start] = false
+            while let point = stack.popLast() {
+                cells[point] = true
+                let px = point % w, py = point / w
+                minX = min(minX, px); maxX = max(maxX, px); minY = min(minY, py); maxY = max(maxY, py)
+                for ny in max(py - 1, 0)...min(py + 1, h - 1) { for nx in max(px - 1, 0)...min(px + 1, w - 1) where ink[ny * w + nx] { ink[ny * w + nx] = false; stack.append(ny * w + nx) } }
+            }
+            guard minX <= 1, minY <= 1, maxX >= w - 2, maxY >= h - 2 else { continue }
+            var left = [Int](repeating: 0, count: h), right = left, runs = left
+            for y in 0..<h {
+                var isIn = false
+                for x in 0..<w {
+                    let isInk = cells[y * w + x]
+                    if isInk { if runs[y] == 0 { left[y] = x }; right[y] = x; if !isIn { runs[y] += 1 } }
+                    isIn = isInk
+                }
+            }
+            return (cells, w, h, left, right, runs, shade, threshold)
+        }
+        return nil
+    }
+
     /// The picture with a margin of its own background around it. Text recognition misreads
     /// text that runs right up to the edge, as it does when an area is dragged tightly round it.
     static func padded(_ image: CGImage, by margin: Int) -> CGImage? {
-        guard let ink = Ink(image) else { return nil }
+        // (The background of a whole screen is as plain from every fourth pixel.)
+        guard let ink = Ink(image, every: image.width * image.height > 1_500_000 ? 4 : 1) else { return nil }
         let shade = CGFloat(ink.background(x0: 0, y0: 0, x1: ink.width, y1: ink.height).shade) / 255
         let width = image.width + 2 * margin, height = image.height + 2 * margin
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -42,17 +124,143 @@ struct Ink: Sendable {
         return context.makeImage()
     }
 
+    /// The picture drawn again `scale` times the size, in grey, and dark on light if it was
+    /// light on dark: text recognition misreads one drawing of a line and not another.
+    static func redrawn(_ image: CGImage, scale: CGFloat, darkOnLight: Bool) -> CGImage? {
+        let width = Int((CGFloat(image.width) * scale).rounded()), height = Int((CGFloat(image.height) * scale).rounded())
+        guard width >= 4, height >= 4, width * height <= 12_000_000,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard darkOnLight, let data = context.data else { return context.makeImage() }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * height)
+        // The page's shade from its edges.
+        var total = 0, count = 0
+        for x in stride(from: 0, to: width, by: 4) { total += Int(bytes[x]) + Int(bytes[(height - 1) * context.bytesPerRow + x]); count += 2 }
+        for y in stride(from: 0, to: height, by: 4) { total += Int(bytes[y * context.bytesPerRow]) + Int(bytes[y * context.bytesPerRow + width - 1]); count += 2 }
+        if count > 0, total / count < 110 {
+            for i in 0..<(context.bytesPerRow * height) { bytes[i] = 255 - bytes[i] }
+        }
+        return context.makeImage()
+    }
+
+    /// The picture with what isn't part of the text painted out:
+    /// - the scraps of other lines that its top and bottom edges cut through: the feet of the
+    ///   letters of the line above an area dragged tightly round a sum, which would otherwise read
+    ///   as a decimal point or the dot of a recurring decimal ("3.2 × 4.5" as 3.2̇ × 4.5, "3/5 of
+    ///   45" as .3/5): ink that runs into the top or bottom edge, well short of the text's height;
+    /// - the lines of a table or a text box: a frame round the text (a cell), a rule along the top
+    ///   or bottom edge, an upright border that the edge cuts through. Text recognition reads an
+    ///   upright border as | or 1 and puts it into the sum.
+    /// Nil if there's nothing to paint out.
+    static func withoutEdgeScraps(_ image: CGImage) -> CGImage? {
+        guard image.width * image.height <= 3_000_000, let ink = Ink(image) else { return nil }
+        let whole = CGRect(x: 0, y: 0, width: ink.width, height: ink.height)
+        let all = ink.patches(in: whole)
+        let bottom = ink.height - 1, right = ink.width - 1
+        let inner = all.filter { $0.minY > 0 && $0.maxY < bottom && $0.height >= 4 }.map(\.height).sorted()
+        guard inner.count >= 3 else { return nil }
+        let typical = CGFloat(inner[inner.count / 2])
+        // The tallest of the text's own characters (not a frame round it).
+        let tallest = CGFloat(inner.filter { CGFloat($0) <= typical * 2.2 }.max() ?? Int(typical))
+        let thin = max(3, typical * 0.15)
+        func touchesTopOrBottom(_ patch: Patch) -> Bool { patch.minY == 0 || patch.maxY == bottom }
+        let scraps = all.filter { patch in
+            touchesTopOrBottom(patch) && CGFloat(patch.height) < typical * 0.6
+                // (A rule along the edge goes too: it's no part of the sum.)
+                || touchesTopOrBottom(patch) && CGFloat(patch.height) <= 3 && CGFloat(patch.width) >= typical * 2
+        }
+        // Upright borders cut by an edge, taller than any character, a line's width thin.
+        let uprights = all.filter { patch in
+            (patch.minX == 0 || patch.maxX == right || touchesTopOrBottom(patch)) && CGFloat(patch.width) <= thin
+                && CGFloat(patch.height) >= max(tallest * 1.3, typical * 1.8)
+        }
+        // Frames: one patch of ink much taller than the text and wider than a few characters,
+        // with no more ink than its outline would have.
+        let frames = all.filter { patch in
+            CGFloat(patch.height) >= max(tallest * 1.3, typical * 1.8) && CGFloat(patch.width) >= typical * 3
+                && CGFloat(patch.count) <= CGFloat(patch.width + patch.height) * 2 * thin
+                // (Lines unbroken along all four sides: a root sign over a fraction has its bar
+                // on top, but nothing along its bottom or down its right.)
+                && { () -> Bool in
+                    let box = patch.box, band = CGFloat(Int(thin.rounded(.up)) + 1)
+                    return CGFloat(ink.longestRun(in: CGRect(x: box.minX, y: box.minY, width: box.width, height: band))) >= box.width * 0.8
+                        && CGFloat(ink.longestRun(in: CGRect(x: box.minX, y: box.maxY - band, width: box.width, height: band))) >= box.width * 0.8
+                        && CGFloat(ink.longestRun(in: CGRect(x: box.minX, y: box.minY, width: band, height: box.height), down: true)) >= box.height * 0.8
+                        && CGFloat(ink.longestRun(in: CGRect(x: box.maxX - band, y: box.minY, width: band, height: box.height), down: true)) >= box.height * 0.8
+                }()
+        }
+        // A character the left or right edge cuts through, a word's space or more from the
+        // rest: the end of a label ("5" of Q5) or of the marks after a sum ("(" of "(1)"). Read
+        // as a 1 or a bracket it would join the number beside it ("36 + 471").
+        let sides = all.filter { patch in
+            guard patch.minX == 0 || patch.maxX == right, CGFloat(patch.width) < typical,
+                  CGFloat(patch.height) <= tallest * 1.3, !uprights.contains(where: { $0.box == patch.box }) else { return false }
+            let others = all.filter { other in
+                other.box != patch.box && other.minY <= patch.maxY && other.maxY >= patch.minY && !(other.minX == 0 || other.maxX == right)
+            }
+            let gap = patch.minX == 0
+                ? others.filter { $0.minX > patch.maxX }.map { CGFloat($0.minX - patch.maxX) }.min()
+                : others.filter { $0.maxX < patch.minX }.map { CGFloat(patch.minX - $0.maxX) }.min()
+            return gap.map { $0 >= typical * 0.3 } ?? false
+        }
+        guard !scraps.isEmpty || !uprights.isEmpty || !frames.isEmpty || !sides.isEmpty else { return nil }
+        let shade = CGFloat(ink.background(x0: 0, y0: 0, x1: ink.width, y1: ink.height).shade) / 255
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        context.setFillColor(CGColor(gray: shade, alpha: 1))
+        /// Fills a rectangle given from the top-left, in pixels.
+        func paint(_ x: Int, _ y: Int, _ width: Int, _ height: Int) {
+            context.fill(CGRect(x: x, y: image.height - y - height, width: width, height: height))
+        }
+        for scrap in scraps {
+            // Its own rows only, from the edge in, a pixel wider all round for the soft edges.
+            let rows = scrap.minY == 0 ? 0...(scrap.maxY + 1) : (scrap.minY - 1)...bottom
+            paint(scrap.minX - 1, rows.lowerBound, scrap.width + 2, rows.count)
+        }
+        for upright in uprights { paint(upright.minX - 1, upright.minY - 1, upright.width + 2, upright.height + 2) }
+        for side in sides { paint(side.minX - 1, side.minY - 1, side.width + 2, side.height + 2) }
+        // A frame's four sides, as thick as its lines are.
+        let side = Int(thin.rounded(.up)) + 1
+        for frame in frames {
+            paint(frame.minX - 1, frame.minY - 1, frame.width + 2, side + 1)
+            paint(frame.minX - 1, frame.maxY - side + 1, frame.width + 2, side + 1)
+            paint(frame.minX - 1, frame.minY - 1, side + 1, frame.height + 2)
+            paint(frame.maxX - side + 1, frame.minY - 1, side + 1, frame.height + 2)
+        }
+        return context.makeImage()
+    }
+
     /// The commonest shade in part of the picture (its background), and how far the ink is from it.
     private func background(x0: Int, y0: Int, x1: Int, y1: Int) -> (shade: Int, contrast: Int) {
-        var histogram = [Int](repeating: 0, count: 256)
-        for y in y0..<y1 {
-            let row = y * bytesPerRow
-            for x in x0..<x1 { histogram[Int(pixels[row + x])] += 1 }
+        guard x1 > x0, y1 > y0, x0 >= 0, y0 >= 0, x1 <= bytesPerRow, y1 * bytesPerRow <= pixels.count else { return (255, 0) }
+        // (Asked for every line many times over: counted straight from memory, in two halves, since
+        // a run of one shade is quicker counted by turns in two places.)
+        return pixels.withUnsafeBufferPointer { pixels in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: 512) { counts in
+                counts.initialize(repeating: 0)
+                for y in y0..<y1 {
+                    let row = pixels.baseAddress! + y * bytesPerRow
+                    var x = x0
+                    while x + 1 < x1 {
+                        counts[Int(row[x])] &+= 1
+                        counts[256 + Int(row[x + 1])] &+= 1
+                        x += 2
+                    }
+                    if x < x1 { counts[Int(row[x])] &+= 1 }
+                }
+                var shade = 0, most: Int32 = -1, darkest = 255, lightest = 0
+                for value in 0..<256 {
+                    let count = counts[value] + counts[256 + value]
+                    if count >= most, count > most { most = count; shade = value }
+                    if count > 0 { darkest = min(darkest, value); lightest = max(lightest, value) }
+                }
+                return (shade, max(shade - darkest, lightest - shade))
+            }
         }
-        let shade = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 255
-        var contrast = 0
-        for value in 0..<256 where histogram[value] > 0 { contrast = max(contrast, abs(value - shade)) }
-        return (shade, contrast)
     }
 
     private func bounds(_ area: CGRect) -> (x0: Int, y0: Int, x1: Int, y1: Int)? {
@@ -108,7 +316,10 @@ struct Ink: Sendable {
     }
 
     /// Every connected patch of ink in part of the picture, left to right.
-    func patches(in area: CGRect) -> [Patch] {
+    /// `clearingRules`: a thin line run right across the area first is taken out, the rule of a
+    /// form or an answer line the text sits on ("150 x 4200 =" written on a line): touching the
+    /// feet of the digits, it would make them all one patch.
+    func patches(in area: CGRect, clearingRules: Bool = false) -> [Patch] {
         guard let (x0, y0, x1, y1) = bounds(area) else { return [] }
         let w = x1 - x0, h = y1 - y0
         let (shade, contrast) = background(x0: x0, y0: y0, x1: x1, y1: y1)
@@ -118,6 +329,18 @@ struct Ink: Sendable {
         for y in 0..<h {
             let row = (y0 + y) * bytesPerRow + x0
             for x in 0..<w { ink[y * w + x] = abs(Int(pixels[row + x]) - shade) > threshold }
+        }
+        if clearingRules, w >= 40 {
+            // Rows inked all the way across bar a few gaps (where a cursor or a stroke crosses
+            // it is still ink), in a band no thicker than a rule.
+            let across = (0..<h).filter { y in (0..<w).filter { ink[y * w + $0] }.count * 100 >= w * 97 }
+            var bands: [[Int]] = []
+            for y in across { if let last = bands.last?.last, y == last + 1 { bands[bands.count - 1].append(y) } else { bands.append([y]) } }
+            // (Only under the middle of the line, where text is written on one. A border over a
+            // line of powers, a table cell's top, is left: the powers reach up to it.)
+            for band in bands where band.count <= max(3, h / 10) && band[0] * 2 > h {
+                for y in band { for x in 0..<w { ink[y * w + x] = false } }
+            }
         }
         var patches: [Patch] = []
         var stack: [Int] = []
@@ -146,10 +369,10 @@ struct Ink: Sendable {
     }
 
     /// A box around each character's ink in part of the picture, left to right.
-    func glyphs(in area: CGRect) -> [CGRect] {
+    func glyphs(in area: CGRect, clearingRules: Bool = false) -> [CGRect] {
         // A character can be several patches, one over another: i's dot, the bars of =.
         var merged: [Patch] = []
-        for patch in patches(in: area) {
+        for patch in patches(in: area, clearingRules: clearingRules) {
             if let last = merged.indices.last {
                 let overlap = min(merged[last].maxX, patch.maxX) - max(merged[last].minX, patch.minX) + 1
                 let narrower = min(merged[last].width, patch.width)
@@ -243,11 +466,126 @@ struct Ink: Sendable {
         return false
     }
 
+    /// Whether a thin line with text over and under it is a rule (of a table, a form, a slide,
+    /// a text box) rather than the bar of a fraction. A fraction's top and bottom are centred
+    /// on its bar, which reaches only a little past the wider of them, the same at both ends.
+    /// Lines of text are set from the left, and a rule runs on to the edge of its cell: "Ep =
+    /// 15 x 9.8 x 1.2 =" under a table's line isn't the bottom of a fraction. `tall` is the
+    /// height of a capital, all in pixels.
+    static func isRule(bar: CGRect, top: CGRect, bottom: CGRect, tall: CGFloat) -> Bool {
+        let left = min(top.minX, bottom.minX), right = max(top.maxX, bottom.maxX)
+        let overLeft = left - bar.minX, overRight = bar.maxX - right
+        if max(overLeft, overRight) > tall * 0.8, abs(overLeft - overRight) > tall * 0.6 { return true }
+        let difference = abs(top.width - bottom.width)
+        if difference >= tall * 1.2, abs(top.minX - bottom.minX) <= min(tall * 0.5, difference * 0.25) { return true }
+        return false
+    }
+
+    /// Whether what's over and under a short bar are only dots: a ÷ sign, not a fraction.
+    static func isDivisionDots(top: CGRect, bottom: CGRect, tall: CGFloat) -> Bool {
+        [top, bottom].allSatisfy { $0.width <= tall * 0.45 && $0.height <= tall * 0.45 }
+    }
+
+    /// The text-sized ink in `band` that stands over or under `bar` (its middle within the
+    /// bar's ends): what a fraction's top or bottom would be. Nil if there's none. The bar
+    /// itself, with anything that touches it, is left out.
+    func inkBeside(bar: CGRect, in band: CGRect, tall: CGFloat) -> CGRect? {
+        let found = patches(in: band).filter { patch in
+            CGFloat(patch.height) >= tall * 0.3 && CGFloat(patch.width) < bar.width * 0.9
+                && patch.box.midX >= bar.minX - 1 && patch.box.midX <= bar.maxX + 1
+        }
+        guard !found.isEmpty else { return nil }
+        return found.reduce(CGRect.null) { $0.union($1.box) }
+    }
+
+    /// A thin bar's whole length along its own row, beyond any area it was found in.
+    func wholeBar(_ bar: CGRect) -> CGRect {
+        let y = min(max(Int(bar.midY), 0), height - 1)
+        let x0 = max(Int(bar.minX), 0), x1 = min(Int(bar.maxX.rounded(.up)), width)
+        guard x1 > x0, let (bx0, by0, bx1, by1) = bounds(bar.insetBy(dx: -8, dy: -8)) else { return bar }
+        let (shade, contrast) = background(x0: bx0, y0: by0, x1: bx1, y1: by1)
+        guard contrast >= 40 else { return bar }
+        let (left, right) = extent(ofRow: y, from: x0, to: x1, shade: shade, threshold: max(Int(Double(contrast) * 0.4), 24))
+        return CGRect(x: CGFloat(left), y: bar.minY, width: CGFloat(right - left), height: bar.height)
+    }
+
+    /// Whether a bar found in part of the picture, with `top` and `bottom` over and under it
+    /// there, is a rule once it's seen whole: what's over and under its whole length isn't
+    /// centred on it.
+    func isRuleSeenWhole(_ bar: CGRect, top: CGRect, bottom: CGRect, tall: CGFloat) -> Bool {
+        let whole = wholeBar(bar)
+        guard whole.width > bar.width + 2 else { return false }
+        let over = inkBeside(bar: whole, in: CGRect(x: whole.minX - tall, y: top.minY, width: whole.width + tall * 2, height: whole.minY - top.minY - 1), tall: tall) ?? top
+        let under = inkBeside(bar: whole, in: CGRect(x: whole.minX - tall, y: whole.maxY + 1, width: whole.width + tall * 2, height: bottom.maxY - whole.maxY), tall: tall) ?? bottom
+        return Ink.isRule(bar: whole, top: over, bottom: under, tall: tall)
+    }
+
+    /// How far a line of ink along row `y` runs, out from `x0..<x1`: its whole length.
+    private func extent(ofRow y: Int, from x0: Int, to x1: Int, shade: Int, threshold: Int) -> (Int, Int) {
+        var left = x0, right = x1
+        while left > 0, abs(Int(pixels[y * bytesPerRow + left - 1]) - shade) > threshold { left -= 1 }
+        while right < width, abs(Int(pixels[y * bytesPerRow + right]) - shade) > threshold { right += 1 }
+        return (left, right)
+    }
+
+    /// Whether the line along row `y`, from `x0` to `x1`, beside the text at `box`, is a
+    /// rule rather than a fraction's bar: nothing of text size on its other side, or text
+    /// there that isn't centred on it as a fraction's top and bottom are.
+    private func isRule(alongRow y: Int, from x0: Int, to x1: Int, beside box: CGRect, tall: CGFloat, shade: Int, threshold: Int) -> Bool {
+        let (left, right) = extent(ofRow: y, from: x0, to: x1, shade: shade, threshold: threshold)
+        let bar = CGRect(x: left, y: y, width: right - left, height: 1)
+        let isUnder = CGFloat(y) >= box.midY
+        let near = CGRect(x: bar.minX - tall, y: isUnder ? CGFloat(y) - tall * 1.4 : CGFloat(y) + 2, width: bar.width + tall * 2, height: tall * 1.4 - 2)
+        let far = CGRect(x: bar.minX - tall, y: isUnder ? CGFloat(y) + 2 : CGFloat(y) - tall * 1.2, width: bar.width + tall * 2, height: tall * 1.2 - 2)
+        guard let other = inkBeside(bar: bar, in: far, tall: tall) else { return true }
+        let this = inkBeside(bar: bar, in: near, tall: tall) ?? box
+        return Ink.isRule(bar: bar, top: isUnder ? this : other, bottom: isUnder ? other : this, tall: tall)
+    }
+
     /// The bars of fractions in part of the picture: thin lines of ink with something of a
     /// size close over and under them. `tall` is the height of a capital in the text there.
     /// The bars of = have only each other, a minus sign nothing, an underline nothing below.
     /// `plainOnly` keeps to the ones that can't be anything else, for looking over a whole
     /// picture: short, and with clear room over them, which an underline hasn't.
+    /// Whether text is in a box, a cell of a table or a frame to write in: a line runs under or
+    /// over it, and at an end of that line an upright one goes up past the text. A fraction's bar
+    /// has nothing standing on its ends.
+    func isBoxed(_ box: CGRect, tall: CGFloat) -> Bool {
+        let reach = Int(tall * 1.6)
+        let left = max(Int(box.minX) - Int(tall * 0.5), 0), right = min(Int(box.maxX) + Int(tall * 0.5), width - 1)
+        guard right > left + 4 else { return false }
+        let (shade, contrast) = background(x0: left, y0: max(Int(box.minY), 0), x1: right, y1: min(Int(box.maxY), height - 1))
+        guard contrast >= 40 else { return false }
+        let threshold = max(Int(Double(contrast) * 0.25), 18)
+        func isInk(_ x: Int, _ y: Int) -> Bool {
+            x >= 0 && y >= 0 && x < width && y < height && abs(Int(pixels[y * bytesPerRow + x]) - shade) > threshold
+        }
+        /// A line all the way along row `y`, and how far it runs either side.
+        func line(_ y: Int) -> (Int, Int)? {
+            let middle = Int(box.midX), from = Int(box.minX), to = Int(box.maxX)
+            guard isInk(middle, y), stride(from: from, through: to, by: max((to - from) / 12, 1)).allSatisfy({ isInk($0, y) }) else { return nil }
+            var x0 = from, x1 = to
+            while isInk(x0 - 1, y) { x0 -= 1 }
+            while isInk(x1 + 1, y) { x1 += 1 }
+            return (x0, x1)
+        }
+        func stands(at x: Int, from y: Int, up: Bool) -> Bool {
+            // (As far as the far side of the text.)
+            let far = up ? Int(box.minY + box.height * 0.2) : Int(box.maxY - box.height * 0.2)
+            return (-2...2).contains { offset in
+                stride(from: y, through: far, by: up ? -1 : 1).allSatisfy { isInk(x + offset, $0) }
+            }
+        }
+        for (rows, up) in [(Array(Int(box.maxY)...(Int(box.maxY) + reach)), true), (Array(stride(from: Int(box.minY), through: Int(box.minY) - reach, by: -1)), false)] {
+            for y in rows {
+                guard let (x0, x1) = line(y) else { continue }
+                if stands(at: x0, from: y, up: up) || stands(at: x1, from: y, up: up) { return true }
+                break
+            }
+        }
+        return false
+    }
+
     func fractionBars(in area: CGRect, tall: CGFloat, plainOnly: Bool = false) -> [CGRect] {
         let all = patches(in: area)
         var bars: [CGRect] = []
@@ -273,7 +611,14 @@ struct Ink: Sendable {
             let reach = tall * (CGFloat(bar.width) <= tall * 6 ? 0.7 : 0.5)
             guard let over = gap(above: true, within: reach), !plainOnly || over >= tall * 0.25 else { continue }
             let under = CGFloat(bar.width) <= tall * 6 && over >= tall * 0.3 ? tall * 1.1 : reach
-            if gap(above: false, within: under) != nil { bars.append(bar.box) }
+            guard let below = gap(above: false, within: under) else { continue }
+            // Its top and bottom centred on it, as a fraction's are: not the rule of a table.
+            let box = bar.box
+            if let top = inkBeside(bar: box, in: CGRect(x: box.minX - tall, y: box.minY - over - tall * 1.2, width: box.width + tall * 2, height: tall * 1.2 + over), tall: tall),
+               let bottom = inkBeside(bar: box, in: CGRect(x: box.minX - tall, y: box.maxY + 1, width: box.width + tall * 2, height: below + tall * 1.2), tall: tall),
+               Ink.isRule(bar: box, top: top, bottom: bottom, tall: tall) || Ink.isDivisionDots(top: top, bottom: bottom, tall: tall)
+                || isRuleSeenWhole(box, top: top, bottom: bottom, tall: tall) { continue }
+            bars.append(box)
         }
         return bars
     }
@@ -305,6 +650,33 @@ struct Ink: Sendable {
             }
         }
         return false
+    }
+
+    /// The whole of the longest line of ink across between two pieces of text, one above the
+    /// other, as far as it runs: nil if there's none.
+    func barExtent(between top: CGRect, and bottom: CGRect) -> CGRect? {
+        let slack = min(top.height, bottom.height) * 0.12
+        let area = CGRect(x: min(top.minX, bottom.minX) - 4, y: top.maxY - slack,
+                          width: max(top.maxX, bottom.maxX) - min(top.minX, bottom.minX) + 8,
+                          height: bottom.minY - top.maxY + 2 * slack)
+        guard let (x0, y0, x1, y1) = bounds(area) else { return nil }
+        let wider = CGRect(x: area.minX, y: top.minY, width: area.width, height: bottom.maxY - top.minY)
+        guard let (cx0, cy0, cx1, cy1) = bounds(wider) else { return nil }
+        let (shade, contrast) = background(x0: cx0, y0: cy0, x1: cx1, y1: cy1)
+        guard contrast >= 40 else { return nil }
+        let threshold = max(Int(Double(contrast) * 0.4), 24)
+        var best: (y: Int, start: Int, length: Int)?
+        for y in y0..<y1 {
+            var run = 0
+            for x in x0...x1 {
+                if x < x1, abs(Int(pixels[y * bytesPerRow + x]) - shade) > threshold { run += 1; continue }
+                if run > (best?.length ?? 0) { best = (y, x - run, run) }
+                run = 0
+            }
+        }
+        guard let best, best.length >= 4 else { return nil }
+        let (left, right) = extent(ofRow: best.y, from: best.start, to: best.start + best.length, shade: shade, threshold: threshold)
+        return CGRect(x: left, y: best.y, width: right - left, height: 1)
     }
 
     /// A letter and its power that touch, and so came out as one patch of ink, parted again.
@@ -964,8 +1336,10 @@ struct Ink: Sendable {
         for offset in 1...max(reach, 1) {
             let below = Int(box.maxY.rounded(.up)) + offset, above = Int(box.minY.rounded(.down)) - offset
             for y in [below, above] where isBar(y) {
-                // A line, not the edge of a block of colour.
-                if !isBar(y + 4) || !isBar(y - 4) { return true }
+                // A line, not the edge of a block of colour; and with the rest of a fraction
+                // on its other side, not a rule along the text.
+                if !isBar(y + 4) || !isBar(y - 4),
+                   !isRule(alongRow: y, from: x0, to: min(x1, width), beside: box, tall: tall, shade: shade, threshold: threshold) { return true }
             }
         }
         return false
@@ -992,9 +1366,14 @@ struct Ink: Sendable {
                     continue
                 }
                 if run >= need {
+                    // A rule under the whole of the text, the line of a table or a form, isn't
+                    // a fraction's bar.
+                    if start <= x0 + 1, start + run >= x1 - 1,
+                       isRule(alongRow: y, from: start, to: start + run, beside: box, tall: tall, shade: shade, threshold: faint) { run = 0; continue }
                     // More ink under the line, within a line's height of it.
+                    // (A bar on the picture's last rows has nothing under it to look at.)
                     var below = 0
-                    for under in (y + 2)..<min(y + 2 + Int(tall), height) {
+                    for under in min(y + 2, height)..<min(y + 2 + Int(tall), height) {
                         for across in start..<(start + run) where abs(Int(pixels[under * bytesPerRow + across]) - shade) > strong { below += 1 }
                     }
                     if below >= 4 { return true }
@@ -1095,11 +1474,38 @@ struct LineMender {
         var places: [CGRect?] = []
         /// There's a small raised mark in it that couldn't be read: a power, perhaps.
         var hasUnreadMark = false
+        /// Vision and MathPeek's own character reader read it the same (see SecondReader).
+        var isSettled = false
     }
 
     struct Mended: Sendable {
         var text: String
         var tokens: [Token]
+
+        /// Without its first word and the space after it.
+        var droppingFirstWord: Mended {
+            guard let first = tokens.first, tokens.count > 1 else { return self }
+            let shift = tokens[1].range.lowerBound
+            guard first.range.lowerBound == 0, shift > first.range.upperBound - 1, shift < text.count else { return self }
+            return Mended(text: String(text.dropFirst(shift)), tokens: tokens.dropFirst().map { token in
+                var token = token
+                token.range = (token.range.lowerBound - shift)..<(token.range.upperBound - shift)
+                return token
+            })
+        }
+    }
+
+    static let readyMade: Set<Character> = Set("½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞")
+
+    /// A plain word of English, in small letters but perhaps the first: not a unit, which can lose its
+    /// power ("cm" of cm³), not the name of a function, and nothing that could be letters multiplied.
+    static func isEnglish(_ token: String) -> Bool {
+        let word = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,:;?!()'’\"“”"))
+        guard word.count >= 2, word.allSatisfy({ $0.isLetter && $0.isASCII }), word.dropFirst().allSatisfy(\.isLowercase) else { return false }
+        let lower = word.lowercased()
+        if lower.count == 2 { return ["of", "is", "to", "it", "an", "or", "by", "if", "on", "be", "we", "do", "so", "no", "he"].contains(lower) }
+        guard lower.contains(where: { "aeiouy".contains($0) }) else { return false }
+        return !["sin", "cos", "tan", "sec", "cot", "cosec", "csc", "arc", "exp", "sinh", "cosh", "tanh", "mol", "rad", "min", "log"].contains(lower)
     }
 
     /// Stands where a power is that couldn't be read: whatever it's part of can't be trusted.
@@ -1108,7 +1514,7 @@ struct LineMender {
     /// The readings of each piece, mended, and the height of a capital letter in it: nil if
     /// the ink is too small or faint to make out, and then nothing in the piece is checked.
     func mend(_ pieces: [Piece]) -> [(readings: [Mended], tall: CGFloat?)] {
-        let layouts = pieces.map { layout(of: $0.box) }
+        let layouts = pieces.map(\.box).mapAtOnce { layout(of: $0) }
         // Every power in the picture is read in one go.
         var wanted: [(piece: Int, run: Int)] = []
         for (index, layout) in layouts.enumerated() {
@@ -1151,7 +1557,7 @@ struct LineMender {
         // reach into the next line.
         guard let rows = ink.rows(ofLineAt: box) else { return nil }
         let area = CGRect(x: box.minX - 3, y: CGFloat(rows.lowerBound), width: box.width + 6, height: CGFloat(rows.count))
-        var glyphs = ink.glyphs(in: area)
+        var glyphs = ink.glyphs(in: area, clearingRules: true)
         guard glyphs.count >= 2, glyphs.count <= 200 else { return nil }
         // A typical tall glyph, whatever towers over the line (an integral sign) or hides in it.
         // (A root sign printed without a bar stands taller than the digits it's before, and
@@ -1535,6 +1941,7 @@ struct LineMender {
         // Words with ink left over, or a letter far taller than it should be: something's been
         // missed there, most likely a power run into the letter under it.
         var suspect = misread
+        var surplus: Set<Int> = []
         /// Glyphs read as 6 whose ink is a b: a straight stem down to the bottom left corner,
         /// and no more than the stem's width across the top.
         var stems = Set<Int>()
@@ -1555,12 +1962,22 @@ struct LineMender {
         let ordinary = matched.filter { layout.kinds[$0.key] == .normal }
         let digits = ordinary.filter { characters[$0.value].isNumber }.map { layout.glyphs[$0.key] }
         let capitals = ordinary.filter { characters[$0.value].isUppercase && characters[$0.value].isASCII }.map { layout.glyphs[$0.key] }
-        let smallOnes = ordinary.filter { small.contains(characters[$0.value]) && isMaths(wordOf[$0.key] ?? 0) }.map { layout.glyphs[$0.key].height }.sorted()
+        /// An x between numbers, "0.5 × 40", read as the letter: a times sign, smaller than
+        /// any letter in some fonts, and no measure of how tall the small letters are.
+        func isTimesSign(_ place: Int) -> Bool {
+            guard "xX×".contains(characters[place]) else { return false }
+            var before = place - 1, after = place + 1
+            while before >= 0, characters[before] == " " { before -= 1 }
+            while after < characters.count, characters[after] == " " { after += 1 }
+            return before >= 0 && after < characters.count && (characters[before].isNumber || characters[before] == ")")
+                && (characters[after].isNumber || characters[after] == "(")
+        }
+        let smallOnes = ordinary.filter { small.contains(characters[$0.value]) && !isTimesSign($0.value) && isMaths(wordOf[$0.key] ?? 0) }.map { layout.glyphs[$0.key].height }.sorted()
         let usualSmall = smallOnes.isEmpty ? nil : smallOnes[(smallOnes.count - 1) / 2]
         // The small letters of the whole line, words and all. The words may be in another
         // font, but never one so much smaller that a letter with a power run into it,
         // half as tall again, would pass for an ordinary one.
-        let allSmall = ordinary.filter { small.contains(characters[$0.value]) }.map { layout.glyphs[$0.key].height }.sorted()
+        let allSmall = ordinary.filter { small.contains(characters[$0.value]) && !isTimesSign($0.value) }.map { layout.glyphs[$0.key].height }.sorted()
         let usualOfAll = allSmall.count >= 3 ? allSmall[(allSmall.count - 1) / 2] : nil
         /// Whether digits are all of a height and sit on the line, as in most fonts. Old-style
         /// digits go up and down like small letters, and tell nothing about the letters' size.
@@ -1574,6 +1991,7 @@ struct LineMender {
                 let places = word.range.filter { characters[$0] != " " }
                 if glyphsOf[index].count > places.count || glyphsOf[index].contains(where: { layout.kinds[$0] != .normal }) {
                     suspect.insert(index)
+                    surplus.insert(index)
                 } else if let highest, !glyphsOf[index].isEmpty, places.count - glyphsOf[index].count <= 2 {
                     // Fewer patches of ink than characters: letters that touch, as slanted
                     // ones do. Nothing's been left out, as long as nothing stands above the
@@ -1666,7 +2084,9 @@ struct LineMender {
                 if character == "+", !ink.hasUpright(box), !ink.isDivisionSign(box) { suspect.insert(index) }
                 // "x2" with the 2 full size and on the line: not a power, which would be
                 // raised, so something between them was lost, a slash most likely.
+                // (Not a times sign read as x between two numbers, "3x2".)
                 if character.isNumber, place > 0, characters[place - 1].isLetter, place < 2 || !characters[place - 2].isLetter,
+                   !isTimesSign(place - 1),
                    let before = found.first(where: { $0.value == place - 1 })?.key, layout.kinds[before] == .normal,
                    // …and not found in the ink after all.
                    !layout.slashes.contains(where: { $0 > before && $0 < glyph && found[$0] == nil }),
@@ -1995,6 +2415,28 @@ struct LineMender {
             out.insert(contentsOf: written.map { ($0, box.isNull ? nil : box, word) }, at: min(first, out.count))
         }
 
+        // A ready-made fraction, ½, is three marks of ink and one character: what was written for
+        // the marks as well, "10^1/½" or "2^1/", is that character.
+        for (place, word) in words.enumerated() where word.range.upperBound <= characters.count {
+            let text = characters[word.range]
+            guard !text.contains("/"), text.filter({ Self.readyMade.contains($0) }).count == 1, let sign = text.first(where: { Self.readyMade.contains($0) }),
+                  let slash = out.lastIndex(where: { $0.word == place && $0.character == "/" }) else { continue }
+            var from = slash, to = slash
+            if from > 0, out[from - 1].word == place, out[from - 1].character.isNumber, !Self.readyMade.contains(out[from - 1].character), from > 1, out[from - 2].character == "^" { from -= 2 }
+            if to + 1 < out.count, out[to + 1].word == place, out[to + 1].character == sign { to += 1 } else if out.contains(where: { $0.word == place && $0.character == sign }) { continue }
+            let box = out[from...to].compactMap(\.box).reduce(CGRect.null) { $0.union($1) }
+            out.replaceSubrange(from...to, with: [(sign, box.isNull ? nil : box, place)])
+        }
+        // A question's number or letter at the start of a line with something tall in it, an integral or a fraction,
+        // looks raised beside that: "(^(b)) ∫ x²", "Q^(12) 180 − 360/9". It isn't a power of anything.
+        let first = out.prefix { $0.character != " " }
+        if first.count < out.count, first.contains(where: { $0.character == "^" }),
+           String(first.map(\.character)).range(of: #"^(?:\(\^\(?(?:[a-h]|[ivx]{1,4}|\d{1,2})\)?\)|Q\^\(?\d{1,2}\)?)$"#, options: .regularExpression) != nil,
+           let next = out[first.count...].first(where: { $0.character != " " })?.character, !"=+−-×÷*/^".contains(next) {
+            let inside = first.filter { !"^()".contains($0.character) }
+            out.replaceSubrange(0..<first.count, with: first.first?.character == "(" ? [first[0]] + inside + [first[first.count - 1]] : inside)
+        }
+
         // The words of what's written, each with its ink.
         var tokens: [Token] = []
         var index = 0
@@ -2004,7 +2446,11 @@ struct LineMender {
             while end < out.count, out[end].character != " " { end += 1 }
             let part = out[index..<end]
             let from = Set(part.map(\.word))
-            let isSuspect = from.contains { $0 >= 0 && (spoiled.contains($0) || suspect.contains($0)) }
+            // (A word of English that was read with a letter too tall, or like another one, is that word
+            // all the same: there's no other question it could make it. More ink than it has letters is
+            // something else: the x of "Expand x(x + 3)", gone from the reading.)
+            let isEnglish = Self.isEnglish(String(part.map(\.character)))
+            let isSuspect = from.contains { $0 >= 0 && (spoiled.contains($0) || suspect.contains($0)) && !(isEnglish && !spoiled.contains($0) && !surplus.contains($0)) }
             // A word of four letters or more hides nothing, however its letters run together.
             let isWord = part.count >= 4 && part.allSatisfy { $0.character.isLetter }
             let isChecked = !isSuspect && !from.contains(where: unsure.contains)
@@ -2063,15 +2509,11 @@ struct LineMender {
         }
         guard let sheet = context.makeImage() else { return runs.map { _ in nil } }
 
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: sheet, options: [:]).perform([request])
         var texts = [String?](repeating: nil, count: runs.count)
-        for observation in request.results ?? [] {
-            let fromTop = (1 - observation.boundingBox.midY) * CGFloat(height)
+        for observation in (try? TextRecogniser.read(sheet)) ?? [] {
+            let fromTop = (1 - observation.box.midY) * CGFloat(height)
             let row = Int((fromTop - margin * 0.5) / rowHeight)
-            guard texts.indices.contains(row), let line = observation.topCandidates(1).first?.string else { continue }
+            guard texts.indices.contains(row), let line = observation.readings.first?.text else { continue }
             texts[row] = Self.power(from: line)
         }
         return texts

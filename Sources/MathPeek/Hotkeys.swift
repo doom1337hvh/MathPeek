@@ -8,6 +8,8 @@ enum HotkeyAction: UInt32, CaseIterable {
     case read = 1
     /// ⌘C, only while an answer is showing, to copy it.
     case copyAnswer = 2
+    /// Esc, only while an answer is showing, to close it.
+    case closeAnswer = 3
 }
 
 /// A key with modifiers, as recorded in Settings.
@@ -27,6 +29,7 @@ struct Hotkey: Codable, Equatable {
     /// ⌃⌥=
     static let standard = Hotkey(keyCode: kVK_ANSI_Equal, modifiers: controlKey | optionKey, keyName: "=")
     static let copy = Hotkey(keyCode: kVK_ANSI_C, modifiers: cmdKey, keyName: "C")
+    static let escape = Hotkey(keyCode: kVK_Escape, modifiers: 0, keyName: "⎋")
 
     /// Nil unless the key is held with ⌘, ⌥ or ⌃, or is a function key: on its own, a
     /// letter would stop typing it anywhere.

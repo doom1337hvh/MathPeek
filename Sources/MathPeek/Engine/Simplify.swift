@@ -79,12 +79,16 @@ enum Simplify {
             }
             let (base, exponent) = asPower(factor)
             if let existing = exponents[base] {
-                exponents[base] = add([existing, exponent])
+                // (x^(1/2) × x^(−1/2): the powers come to nought, however their fractions were written.)
+                let total = add([existing, exponent])
+                exponents[base] = total.symbols.isEmpty && total.number == nil ? run(total) : total
             } else {
                 order.append(base)
                 exponents[base] = exponent
             }
         }
+        // (0 ÷ 0 isn't 0: nothing can be divided by nought.)
+        if coefficient.isZero, let zero = order.first(where: { $0.isZero && exponents[$0]?.number?.isNegative == true }) { return .multiply([.zero, .power(zero, exponents[zero]!)]) }
         if coefficient.isZero { return .zero }
         var result: [Expr] = []
         for base in order {
@@ -102,9 +106,37 @@ enum Simplify {
             }
         }
         if coefficient.isZero { return .zero }
+        if let exact = withoutLogs(result) { return multiply([.number(coefficient)] + exact) }
+        // −20 ln(1/2) is 20 ln 2, and −ln(3/4) is ln(4/3).
+        if coefficient.isNegative, let index = result.firstIndex(where: { if case .function(.ln, .number(let inside)) = $0, let size = inside.rational, size.numerator >= 1, size.denominator > size.numerator { true } else { false } }),
+           case .function(.ln, .number(let inside)) = result[index], let size = inside.rational, let over = Rational(1) / size {
+            coefficient = coefficient * Number.exact(Rational(-1))
+            result[index] = .function(.ln, .number(.exact(over)))
+        }
         result = sortedFactors(result)
         if !coefficient.isOne || result.isEmpty { result.insert(.number(coefficient), at: 0) }
         return result.count == 1 ? result[0] : .multiply(result)
+    }
+
+    /// ln 8 over ln 2 is 3, however it came about: one log over another where both numbers are powers of the same one.
+    private static func withoutLogs(_ factors: [Expr]) -> [Expr]? {
+        func number(_ inside: Expr) -> (Rational, Rational)? {
+            if let value = inside.number?.rational, value.numerator > 0 { return (value, Rational(1)) }
+            // (ln √2 is half of ln 2.)
+            if case .power(let base, let exponent) = inside, let value = base.number?.rational, value.numerator > 0, let power = exponent.number?.rational { return (value, power) }
+            return nil
+        }
+        guard let under = factors.firstIndex(where: { if case .power(.function(let f, _), .minusOne) = $0 { f == .ln || f == .log } else { false } }),
+              case .power(.function(let function, let below), _) = factors[under], let (b, q) = number(below) else { return nil }
+        for (index, factor) in factors.enumerated() {
+            guard case .function(let other, let inside) = factor, other == function, let (a, p) = number(inside),
+                  let log = ExactEquations.exactLog(a, base: b), let value = (log * p).flatMap({ $0 / q }) else { continue }
+            var rest = factors
+            rest.remove(at: max(index, under))
+            rest.remove(at: min(index, under))
+            return rest + [.number(.exact(value))]
+        }
+        return nil
     }
 
     static func asPower(_ expr: Expr) -> (Expr, Expr) {
@@ -144,6 +176,15 @@ enum Simplify {
         }
         // e^(ln x) = x
         if case .constant(.e) = base, case .function(.ln, let argument) = exponent { return argument }
+        // e^(2 ln 3) = 3²
+        if case .constant(.e) = base, case .multiply(let factors) = exponent, factors.count == 2, let times = factors[0].number, times.rational != nil,
+           case .function(.ln, let argument) = factors[1] { return power(argument, .number(times)) }
+        // e^(ln 12 − ln 3) = 12 ÷ 3
+        if case .constant(.e) = base, case .add(let parts) = exponent, parts.contains(where: { part in
+            if case .function(.ln, _) = part { return true }
+            if case .multiply(let factors) = part, factors.count == 2, factors[0].number?.rational != nil, case .function(.ln, _) = factors[1] { return true }
+            return false
+        }) { return multiply(parts.map { power(base, $0) }) }
         if case .power(let innerBase, let innerExponent) = base, exponent.number != nil {
             return power(innerBase, multiply([innerExponent, exponent]))
         }
@@ -408,6 +449,26 @@ enum Simplify {
         return cancelled
     }
 
+    /// The two over each other in whole numbers with nothing going into every term of both: (2x + 6)/(4x + 2) is (x + 3)/(2x + 1).
+    /// Nil if that changes nothing.
+    private static func withoutCommonNumber(_ top: Polynomial, _ bottom: Polynomial) -> Expr? {
+        func whole(_ polynomial: Polynomial) -> (numbers: [Int], times: Int)? {
+            var times = 1
+            for number in polynomial.coefficients { guard let next = Rational.lcm(times, number.denominator) else { return nil }; times = next }
+            let numbers = polynomial.coefficients.compactMap { ($0 * Rational(times))?.numerator }
+            return numbers.count == polynomial.coefficients.count ? (numbers, times) : nil
+        }
+        guard let a = whole(top), let b = whole(bottom), !a.numbers.isEmpty, !b.numbers.isEmpty else { return nil }
+        // top/bottom = (a/aTimes)/(b/bTimes) = a·bTimes/(b·aTimes)
+        let ga = a.numbers.reduce(0) { Rational.gcd($0, abs($1)) }, gb = b.numbers.reduce(0) { Rational.gcd($0, abs($1)) }
+        guard ga > 0, gb > 0, let up = Rational.multiply(ga, b.times), let down = Rational.multiply(gb, a.times), let scale = Rational.make(up, down) else { return nil }
+        let sign = (b.numbers.last ?? 1) < 0 ? -1 : 1
+        let newTop = Polynomial(a.numbers.map { Rational($0 / ga * scale.numerator * sign) }, variable: top.variable)
+        let newBottom = Polynomial(b.numbers.map { Rational($0 / gb * scale.denominator * sign) }, variable: bottom.variable)
+        guard newTop != top || newBottom != bottom else { return nil }
+        return run(newTop.expr / newBottom.expr)
+    }
+
     /// Cancels what the top and bottom of a fraction have in common.
     static func cancel(_ numerator: Expr, _ denominator: Expr) -> Expr {
         if numerator.isZero { return .zero }
@@ -416,8 +477,9 @@ enum Simplify {
            let top = Polynomial(numerator, in: variable), let bottom = Polynomial(denominator, in: variable) {
             let divisor = Polynomial.gcd(top, bottom)
             if divisor.degree > 0, let (newTop, _) = top.divided(by: divisor), let (newBottom, _) = bottom.divided(by: divisor) {
-                return run(newTop.expr / newBottom.expr)
+                return withoutCommonNumber(newTop, newBottom) ?? run(newTop.expr / newBottom.expr)
             }
+            if top.degree > 0, bottom.degree > 0, let plainer = withoutCommonNumber(top, bottom) { return plainer }
         }
         return run(numerator / denominator)
     }

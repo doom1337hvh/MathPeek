@@ -74,13 +74,13 @@ enum WordedMensuration {
     }
 
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
         }
@@ -1652,7 +1652,7 @@ enum WordedMensuration {
             volumes = [(shown(tidy(a * b * c)), "\(f[6].lowercased())^3")]
             used += [a, b, c]
         }
-        guard densities.count <= 1, masses.count <= 1, volumes.count <= 1, densities.count + masses.count + volumes.count == 2,
+        guard !Science.weighsMore(words), densities.count <= 1, masses.count <= 1, volumes.count <= 1, densities.count + masses.count + volumes.count == 2,
               !has(#"\bmixed\b|\bratio\b|\bpercentage\b|%"#, words),
               let ask = every(#"\b(?:work out|find|calculate|what is|what) (?:the )?(mass|volume|density)\b"#, in: words).last?[1].lowercased() else { return nil }
         // A mass or volume given must be of the thing asked about: not the whole trophy's mass for a part's volume.
@@ -1679,6 +1679,10 @@ enum WordedMensuration {
         guard numbers(withoutNumbering(rest)).allSatisfy({ used.contains($0) }) else { return nil }
         // The unit asked for, or the one the density is in.
         let wanted = groups(#"\b(?:give|write) (?:your|the) answer in ([a-z ]+?(?: ?(?:/|per) ?[a-z]+(?: ?\^?3)?)?|cm ?\^?3|m ?\^?3)(?=[.,]|$| correct| to )"#, in: words)?[1].lowercased().trimmingCharacters(in: .whitespaces)
+            // "Calculate the density in kg/m^3", "the density, in kg/m^3, of the block".
+            ?? groups(#"\b(?:work out|find|calculate|what is) the (?:mass|volume|density)\b[^.?\d]{0,60}?,? in ((?:kg|g|kilograms?|grams?) ?(?:/|per) ?(?:cubic )?(?:cm|m|cent[a-z]*|met[a-z]*)(?: ?\^?3)?|kg|g|kilograms?|grams?|tonnes|litres?|ml|millilitres?|(?:cm|m) ?\^?3)(?![\w/^]| per)"#, in: words)?[1].lowercased()
+            // (Cut short at the edge of what was read, "grams per cubic centime", it's still plain which.)
+            .replacingOccurrences(of: #"\bcent[a-z]*$"#, with: "cm", options: .regularExpression).replacingOccurrences(of: #"\bmet[a-z]*$"#, with: "m", options: .regularExpression)
         var lead: [Step] = []
         if let cubeSide { lead.append(Step("The cube's volume", "Each face is a square of area \(shown(cubeSide.face)), so each edge is √\(shown(cubeSide.face)) = \(shown(tidy(cubeSide.side))) \(cubeSide.unit).", [MathLine(.symbol("\(shown(tidy(cubeSide.side)))³"), amount(tidy(pow(cubeSide.side, 3))), suffix: "\(cubeSide.unit)³")])) }
         if let box { lead.append(Step("The cuboid's volume", "Length × width × height.", [MathLine(.symbol("\(shown(box.a)) × \(shown(box.b)) × \(shown(box.c))"), amount(tidy(box.a * box.b * box.c)), suffix: "\(box.unit)³")])) }
@@ -2073,7 +2077,7 @@ enum WordedMensuration {
     private static func oneUnknownSolid(_ text: String) -> Problem? {
         let words = withoutFormulae(text).replacingOccurrences(of: #"\[(?:the )?(?:volume|surface area|curved surface area)[^\]]*\]?"#, with: " ", options: [.regularExpression, .caseInsensitive])
         // Each kind of solid and the words about it: from each mention to the next mention of another kind.
-        guard let regex = try? NSRegularExpression(pattern: #"\b\#(solidNames)s?\b"#, options: [.caseInsensitive]) else { return nil }
+        guard let regex = Patterns.expression(pattern: #"\b\#(solidNames)s?\b"#, options: [.caseInsensitive]) else { return nil }
         let matches = regex.matches(in: words, range: NSRange(words.startIndex..., in: words))
         guard !matches.isEmpty, !has(#"\bsimilar\b|\bdensity\b|\bmass\b|\bjoined\b|\bon top of\b|\bplaced\b|\bremoved\b|\bcut\b|\bfrustum\b|\bhollow\b"#, words) else { return nil }
         var clauses: [String: String] = [:], order: [String] = []
@@ -2487,9 +2491,9 @@ enum WordedMensuration {
         let exterior = 180 * share, n = 360 / exterior
         guard abs(n - n.rounded()) < 1e-9, n.rounded() >= 3 else { return nil }
         let lead = [
-            Step("Interior and exterior angles make 180°", how, [MathLine(.symbol("exterior angle"), .symbol(sum), amount(tidy(exterior)), suffix: "°")]),
+            Step("Interior and exterior angles make 180°", how, [MathLine(.symbol("exterior angle"), .symbol(sum), amount(tidy(exterior)), suffix: "°")]).hinted("Find the exterior angle"),
             Step("Exterior angles add up to 360°", "A regular polygon has one equal exterior angle at each corner, so the number of sides is 360 ÷ the exterior angle.",
-                 [MathLine(.symbol("360 ÷ \(shown(tidy(exterior)))"), amount(n.rounded()))]),
+                 [MathLine(.symbol("360 ÷ \(shown(tidy(exterior)))"), amount(n.rounded()))]).hinted("Find the number of sides", "The exterior angles of any polygon add up to 360°, and here they're all equal."),
         ]
         if asksLetter, let letter { return told(letter, [MathLine(.symbol(letter), amount(n.rounded()))], lead) }
         return told("number of sides", [MathLine(amount(n.rounded()), suffix: "sides")], lead)
@@ -3001,7 +3005,7 @@ enum WordedMensuration {
         func key(_ word: String) -> String { let w = word.lowercased(); return w == "capacity" ? "volume" : w.hasSuffix("surface area") ? "surface area" : w }
         func power(_ k: String) -> Double { k == "volume" ? 3 : k == "surface area" ? 2 : 1 }
         // What is said of each: the words from one "the small …" or "the large …" to the next.
-        guard let regex = try? NSRegularExpression(pattern: "\\b(?:the|a|each) \(size) \(noun)\\b", options: [.caseInsensitive]) else { return nil }
+        guard let regex = Patterns.expression(pattern: "\\b(?:the|a|each) \(size) \(noun)\\b", options: [.caseInsensitive]) else { return nil }
         let marks = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var facts: [String: [String: (value: Double, unit: String)]] = ["small": [:], "large": [:]]
         var used: [Double] = []
@@ -3260,7 +3264,7 @@ enum WordedMensuration {
     private static func greaterVolume(_ text: String) -> Problem? {
         let words = withoutFormulae(text)
         guard let ask = groups(#"\bwhich (?:solid|shape|one) has the (greater|larger|bigger|greatest|largest|smaller|smallest|lesser|least) volume\b"#, in: words)?[1].lowercased(),
-              let regex = try? NSRegularExpression(pattern: #"\b(cylinder|hemisphere|sphere|cone)\b"#, options: [.caseInsensitive]) else { return nil }
+              let regex = Patterns.expression(pattern: #"\b(cylinder|hemisphere|sphere|cone)\b"#, options: [.caseInsensitive]) else { return nil }
         let marks = regex.matches(in: words, range: NSRange(words.startIndex..., in: words))
         guard marks.count == 2 else { return nil }
         var solids: [(name: String, volume: (n: Int, d: Int), working: String)] = [], used: [Double] = [], units: Set<String> = []

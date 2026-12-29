@@ -356,13 +356,14 @@ enum WordedNumber {
         func after(_ n: Int) -> MathLine {
             MathLine(Expr.number(.real(start)) * .power(.number(.real(multiplier)), .integer(n)), number2(start * pow(multiplier, Double(n))), relation: "≈")
         }
-        var lead = [Step("Find the multiplier for one year", "\(down ? "Going down" : "Going up") by \(text2(r))% is multiplying by \(text2(multiplier)).", [])]
+        var lead = [Step("Find the multiplier for one year", "\(down ? "Going down" : "Going up") by \(text2(r))% is multiplying by \(text2(multiplier)).", []).hinted(nil, down ? "Take the \(text2(r))% from 100%, then divide by 100 to write it as a decimal." : "Add the \(text2(r))% to 100%, then divide by 100 to write it as a decimal.")]
         if aim == .interestAbove {
-            lead.append(Step("Work out what it has to grow to", "More than £\(text2(goal)) interest on £\(text2(start)) means more than £\(text2(target)) altogether.", []))
+            lead.append(Step("Work out what it has to grow to", "More than £\(text2(goal)) interest on £\(text2(start)) means more than £\(text2(target)) altogether.", []).hinted(nil, "Add the interest it has to earn to what was put in."))
         }
         let word = aim == .worthBelow ? "below" : "past"
         lead.append(Step("Try whole years", years == 1 ? "After 1 year it is already \(word) £\(text2(target))." : "After \(years - 1) years it isn't \(word) £\(text2(target)) yet; after \(years) years it is.",
-                         years == 1 ? [after(1)] : [after(years - 1), after(years)]))
+                         years == 1 ? [after(1)] : [after(years - 1), after(years)])
+            .hinted(nil, "Use the number of years as the power of the multiplier. Go up a year at a time until it first goes \(word) the target."))
         return told("least number of whole years", [MathLine(.integer(years), suffix: years == 1 ? "year" : "years")], lead)
     }
 
@@ -392,8 +393,8 @@ enum WordedNumber {
         let raise = power == 2 ? "Square" : "Cube"
         return told("\(asked[1].lowercased()) possible value of \(letter)", [MathLine(.symbol(letter), .integer(answer))], [
             Step("Write down the bounds of the \(found[1].lowercased()) root", "\(n) to the nearest whole number means from \(text2(lower)) up to, but not including, \(text2(upper)).",
-                 [MathLine(parts: [number(lower), .symbol("\(root)\(letter)"), number(upper)], relation: "≤").replacingSecond("<")]),
-            Step("\(raise) them", "", [MathLine(parts: [number(bottom), .symbol(letter), number(top)], relation: "≤").replacingSecond("<")]),
+                 [MathLine(parts: [number(lower), .symbol("\(root)\(letter)"), number(upper)], relation: "≤").replacingSecond("<")]).hinted(nil, "To the nearest whole number, it could be up to a half below \(n) or a half above it."),
+            Step("\(raise) them", "That undoes the root, so you get the range for \(letter).", [MathLine(parts: [number(bottom), .symbol(letter), number(top)], relation: "≤").replacingSecond("<")]),
             Step(largest ? "Take the largest whole number below \(text2(top))" : "Take the smallest whole number from \(text2(bottom))",
                  range.map { "It is between \($0.low) and \($0.high) as well." } ?? "", [MathLine(.symbol(letter), .integer(answer))]),
         ])
@@ -418,7 +419,7 @@ enum WordedNumber {
         guard rest.range(of: #"\d"#, options: .regularExpression) == nil else { return nil }
         let common = lcm(a, b)
         func multiples(_ n: Int) -> String { (1...max(1, common / n)).map { String($0 * n) }.joined(separator: ", ") }
-        var lead = [Step("List the multiples of each", "", [MathLine(.symbol("\(a):"), .symbol(multiples(a)), relation: ""), MathLine(.symbol("\(b):"), .symbol(multiples(b)), relation: "")]),
+        var lead = [Step("List the multiples of each", "Count up in each number until the same one is in both lists.", [MathLine(.symbol("\(a):"), .symbol(multiples(a)), relation: ""), MathLine(.symbol("\(b):"), .symbol(multiples(b)), relation: "")]),
                     Step("Find the lowest common multiple", "\(common) is the first number in both lists.", [MathLine(.symbol("LCM"), .integer(common))])]
         if let clock, unitName == "minute" || unitName == "hour" {
             guard var hour = Int(clock[1]), let minute = Int(clock[2].isEmpty ? "0" : clock[2]), hour <= 23, minute < 60 else { return nil }
@@ -980,7 +981,7 @@ enum WordedNumber {
 
     /// The parts of a question, "(a) … (b) …", each with what's written in it.
     private static func lettered(_ text: String) -> [(label: String, text: String)] {
-        guard let regex = try? NSRegularExpression(pattern: #"(?:^|\s)\(([a-h])\)\s"#) else { return [] }
+        guard let regex = Patterns.expression(pattern: #"(?:^|\s)\(([a-h])\)\s"#) else { return [] }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var parts: [(label: String, text: String)] = []
         for (index, match) in matches.enumerated() {
@@ -1210,34 +1211,40 @@ enum WordedNumber {
         guard let length, length > 0, length % step == 0 else { return nil }
         let n = length / step
         guard n >= 1, n <= 200 else { return nil }
+        // (The amount told has to be the one it starts from, and what it comes to the thing asked for, or how many more or fewer that is.)
+        guard !NumberAsks.isBackwards(text) || ago, !NumberAsks.asksChange(text) || has(#"\bhow many (?:less|fewer|more)\b|\bpercentage\b"#, rest) else { return nil }
         let after = pow(m, Double(n))
-        var lead = [Step("Find the multiplier for each \(perWord)", rateWords, [])]
-        if n > 1 || step > 1 { lead.append(Step("Count the changes", "\(length) \(change.unit)s is \(n) lot\(n == 1 ? "" : "s") of \(perWord).", [])) }
+        var lead = [Step("Find the multiplier for each \(perWord)", rateWords, []).hinted(nil, change.down ? "Take the \(text2(change.percent))% from 100%, then divide by 100 to write it as a decimal." : "Add the \(text2(change.percent))% to 100%, then divide by 100 to write it as a decimal.")]
+        // (A change every year for 3 years is 3 of them: that needs no working out.)
+        if step > 1 { lead.append(Step("Count the changes", "\(length) \(change.unit)s is \(n) lot\(n == 1 ? "" : "s") of \(perWord).", []).hinted("Count how many times it changes", "Divide the \(length) \(change.unit)s by \(step).")) }
+        let once = n == 1 ? "Multiply by it" : "Multiply by it once for each \(step == 1 ? change.unit : "change")", power = n == 1 ? "That gives what's there after the change." : "Use the number of \(step == 1 ? change.unit + "s" : "changes") as the power."
         if let found = groups(#"\bwhat percentage of (?:the )?[a-z]+ (?:is|will be|has been) (left|remaining|lost)\b"#, in: rest) {
             guard startValue == nil else { return nil }
             let left = after * 100, lost = 100 - left
             let isLost = found[1].lowercased() == "lost"
-            lead.append(Step("Multiply \(n) times", "100% × \(text2(m))\(n == 1 ? "" : "^\(n)") is what's left.", [MathLine(.symbol("left"), number2(left), relation: "≈", suffix: "%")]))
-            if isLost { lead.append(Step("Take it from 100%", "", [MathLine(.symbol("lost"), number2(lost), relation: "≈", suffix: "%")])) }
+            lead.append(Step("Multiply \(n) times", "100% × \(text2(m))\(n == 1 ? "" : "^\(n)") is what's left.", [MathLine(.symbol("left"), number2(left), relation: "≈", suffix: "%")]).hinted(once, "Start from 100%. " + power))
+            if isLost { lead.append(Step("Take it from 100%", "What isn't left has been lost.", [MathLine(.symbol("lost"), number2(lost), relation: "≈", suffix: "%")])) }
             return told("percentage \(isLost ? "lost" : "left")", [MathLine(.symbol(Format.text(number2(isLost ? lost : left)) + "%"))], lead)
         }
         guard let size = startValue, size > 0 else { return nil }
         let value = size * after
         let worked = MathLine(Expr.number(.real(size)) * .power(.number(.real(m)), .integer(n)), number2(value), relation: "≈")
-        lead.append(Step("Multiply \(n) time\(n == 1 ? "" : "s")", "", [worked]))
+        lead.append(Step("Multiply \(n) time\(n == 1 ? "" : "s")", "", [worked]).hinted(once, power))
         if has(#"\bhow much interest\b|\b(?:work out|calculate|find) the (?:total )?(?:amount of )?interest\b"#, rest) {
             guard isMoney, !change.down else { return nil }
-            lead.append(Step("Take away what was put in", "", []))
+            lead.append(Step("Take away what was put in", "What's left is the interest.", []))
             return told("interest", [shown(value - size)], lead)
         }
         if let found = groups(#"\bhow many (less|fewer|more)\b"#, in: rest) {
             guard (found[1].lowercased() == "more") != change.down else { return nil }
-            lead.append(Step("Find the difference", "", []))
+            lead.append(Step("Find the difference", "Take the smaller number from the bigger one.", []))
             return told("how many \(found[1].lowercased())", [shown(abs(value - size))], lead)
         }
         guard has(#"\b(?:calculate|work out|find|what (?:is|was|will be)|how (?:much|tall|high|long|heavy|many|big))\b"#, rest),
               !has(#"\bhow (?:much|many) (?:less|fewer|more)\b|\bpercentage\b|\bfraction\b"#, rest) else { return nil }
-        _ = ago
+        // (What it was some years ago is worked out backwards, not this way: only "3 years ago it was £15 000" with its value now asked goes forwards.)
+        let isForwards = has(#"\byears? ago,?(?: it| [a-z' ]{0,30})? (?:was|cost)(?: worth)? £? ?\d"#, text) && has(#"\b(?:value|worth|cost|price|population|much|many)\b[^.?]*\b(?:now|today)\b"#, text)
+        guard !ago || isForwards, !has(#"\bwas (?:it|the [a-z ]+) worth\b|\bwhat was\b|\bwas invested\b|\b(?:lose|lost)\b|\bwhat (?:is|was) (?:its|the) value (?:at the start|in)\b"#, rest) else { return nil }
         return told("the amount", [shown(value)], lead)
     }
 
@@ -1282,8 +1289,8 @@ enum WordedNumber {
         let answer = MathLine(.symbol(letter), number2(x), relation: exact ? "=" : "≈")
         return told(letter, [answer],
                     [Step("Divide to find the overall multiplier", "\(amounts[1][0]) ÷ \(amounts[0][0]).", [MathLine(.symbol("multiplier"), number(b / a), relation: exact ? "=" : "≈")]),
-                     Step("Take the \(span == 2 ? "square" : (span == 3 ? "cube" : "\(span)th")) root", "That many years of the same multiplier.", [MathLine(.symbol("one year"), number(m), relation: exact ? "=" : "≈")]),
-                     Step("Turn it into a percentage", "\(down ? "Going down" : "Going up") by \(Format.text(number2(x)))% each year.", [answer])])
+                     Step("Take the \(span == 2 ? "square" : (span == 3 ? "cube" : "\(span)th")) root", "The same multiplier is used every year, so a root undoes the power.", [MathLine(.symbol("one year"), number(m), relation: exact ? "=" : "≈")]),
+                     Step("Turn it into a percentage", "\(down ? "Going down" : "Going up") by \(Format.text(number2(x)))% each year.", [answer]).hinted(nil, "How far is one year's multiplier from 1? Multiply that by 100.")])
     }
 
     // MARK: Percentages: back to the start, of a percentage, one after another
@@ -1355,8 +1362,8 @@ enum WordedNumber {
         let m = up ? 1 + p / 100 : 1 - p / 100
         guard let answer = amount(a / m, money: money, count: count, unit: given[3]) else { return nil }
         return told("before the change", [answer],
-                    [Step("Find the multiplier", "\(text2(p))% \(up ? "more" : "less") is multiplying by \(text2(m)).", []),
-                     Step("Divide to go back", "\(given[0]) ÷ \(text2(m)).", [answer])])
+                    [Step("Find the multiplier", "\(text2(p))% \(up ? "more" : "less") is multiplying by \(text2(m)).", []).hinted(nil, !up ? "Take the \(text2(p))% from 100%, then divide by 100 to write it as a decimal." : "Add the \(text2(p))% to 100%, then divide by 100 to write it as a decimal."),
+                     Step("Divide to go back", "\(given[0]) ÷ \(text2(m)).", [answer]).hinted(nil, "\(given[0]) is after the change, so divide by the multiplier to undo it.")])
     }
 
     /// "A voucher takes 15% off the bill. After using the voucher, the bill is £27.20. How much
@@ -1398,8 +1405,8 @@ enum WordedNumber {
         let m = up ? 1 + p / 100 : 1 - p / 100
         guard let answer = amount(a / m, money: money, count: false) else { return nil }
         return told("before the change", [answer],
-                    [Step("Find the multiplier", "\(up ? "Adding" : "Taking off") \(text2(p))% is multiplying by \(text2(m)).", []),
-                     Step("Divide to go back", "\(given[0]) ÷ \(text2(m)).", [answer])])
+                    [Step("Find the multiplier", "\(up ? "Adding" : "Taking off") \(text2(p))% is multiplying by \(text2(m)).", []).hinted(nil, !up ? "Take the \(text2(p))% from 100%, then divide by 100 to write it as a decimal." : "Add the \(text2(p))% to 100%, then divide by 100 to write it as a decimal."),
+                     Step("Divide to go back", "\(given[0]) ÷ \(text2(m)).", [answer]).hinted(nil, "\(given[0]) is after the change, so divide by the multiplier to undo it.")])
     }
 
     /// "70% of a number is 350. Work out 120% of the number."
@@ -1461,7 +1468,7 @@ enum WordedNumber {
     /// "y is directly proportional to the square of x. Find the percentage increase in y when x
     /// is increased by 15%."
     private static func proportionPercent(_ text: String) -> Problem? {
-        guard let fact = groups(#"\b(?-i:([a-z])) is (directly|inversely) proportional to (?:the )?(?:(square root|cube root|square|cube) of )?(?-i:([a-z]))(?:\^?([23²³]))?\b"#, in: text),
+        guard !Proportion.goesOn(text), let fact = groups(#"\b(?-i:([a-z])) is (directly|inversely) proportional to (?:the )?(?:(square root|cube root|square|cube) of )?(?-i:([a-z]))(?:\^?([23²³]))?\b"#, in: text),
               let ask = groups("\\bpercentage (increase|decrease|change) in (?-i:\(fact[1])) when (?-i:\(fact[4])) is (increased|decreased) by \(percent)", in: text),
               let p = Double(ask[3]), p > 0, ask[2].lowercased() == "increased" || p < 100 else { return nil }
         let rest = text.replacingOccurrences(of: fact[0], with: " ").replacingOccurrences(of: ask[0], with: " ")
@@ -1574,7 +1581,7 @@ enum WordedNumber {
 
     /// Matches with where they are: (start, end) offsets in UTF-16 and the groups.
     private static func located(_ pattern: String, in text: String) -> [(start: Int, end: Int, groups: [String])] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (match.range.location, match.range.location + match.range.length,
              (0..<match.numberOfRanges).map { index in Range(match.range(at: index), in: text).map { String(text[$0]) } ?? "" })
@@ -1729,7 +1736,7 @@ enum WordedNumber {
             }
             guard has(#"\b(?:value|worth|price|number|amount|total|population|cost)\b"#, ask), !has(#"\b(?:before|original|when (?:new|bought)|ago)\b"#, ask) else { return nil }
             let answer = money ? MathLine(.symbol(pounds(value))) : MathLine(.integer(Int(value.rounded())))
-            return told("after the changes", [answer], lead + [Step("Multiply by them all", "", [worked]), Step("Multiply the start by that", "", [answer])])
+            return told("after the changes", [answer], lead + [Step("Multiply by them all", "Multiply the multipliers together, and one number does all the changes.", [worked]), Step("Multiply the start by that", "What it started at, times the multiplier for all the changes.", [answer])])
         }
         // Back: from the end to the start.
         if let end, start == nil, limit == nil {
@@ -2715,7 +2722,7 @@ enum WordedNumber {
     /// "d is directly proportional to the square of t. The ball drops 45 metres in the first 3
     /// seconds. How far does the ball drop in the next 7 seconds?"
     private static func nextStretch(_ text: String) -> Problem? {
-        guard let link = groups(#"\b(?-i:([a-z])) is (?:directly )?proportional to (?:the (square|cube) of )?(?-i:([a-z]))\b"#, in: text), link[1] != link[3],
+        guard !Proportion.goesOn(text), let link = groups(#"\b(?-i:([a-z])) is (?:directly )?proportional to (?:the (square|cube) of )?(?-i:([a-z]))\b"#, in: text), link[1] != link[3],
               let known = groups(#"\b(\d+(?:\.\d+)?) ?(metres|m|cm|km|miles) in the first (\d+(?:\.\d+)?) ?(seconds|minutes|hours)\b"#, in: text),
               let ask = groups(#"\bhow far [a-z ]*?in the next (\d+(?:\.\d+)?) ?(seconds|minutes|hours)\b"#, in: text),
               known[4].lowercased() == ask[2].lowercased(),
@@ -3941,7 +3948,7 @@ let short = ["kilometre": "km", "kilogram": "kg", "litre": "l", "metre": "m", "g
     private static func groups(_ pattern: String, in text: String) -> [String]? { every(pattern, in: text).first }
 
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { index in Range(match.range(at: index), in: text).map { String(text[$0]) } ?? "" }
         }

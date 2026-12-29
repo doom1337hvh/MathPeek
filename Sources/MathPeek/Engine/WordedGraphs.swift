@@ -18,6 +18,10 @@ enum WordedGraphs {
         guard !question.guessed else { return nil }
         // A question that asks for a proof, a reason or a drawing isn't asking for the number its words would give.
         guard !has(refusal, question.text) else { return nil }
+        // ("Add 5 to your answer": there's more to do with it.)
+        guard !has(#"\b(?:add|subtract|multiply|divide|square|double|halve|take)\b[^.]{0,40}\byour answer\b"#, question.text) else { return nil }
+        // ("Find the gradient of AB and find its length": what follows does one of the two.)
+        guard !has(#"\b(?:find|work out|calculate)\b[^.?\n]*\band (?:hence |then )?(?:find|work out|calculate)\b"#, question.text) else { return nil }
         let kinds: [(Question) -> Answer?] = [crossing, lineEquation, liesOn, meeting, divided, spaced, midpointEnd, gradient, length, unknownCoordinate, tangent, valueAt, circleEquation, coefficient, quadraticFromAxes, lettersFixed, axisChoice]
         var found: [Answer] = []
         for kind in kinds { if let answer = kind(question) { found.append(answer) } }
@@ -294,6 +298,17 @@ enum WordedGraphs {
         return false
     }
 
+    /// Whether maths goes on from a place where only plain algebra was being read: a root, a degree
+    /// sign, π, a modulus, or a function by name.
+    private static func runsOn(_ characters: [Character], at place: Int) -> Bool {
+        if "√∛°|π½¼¾⁰ⁿ".contains(characters[place]) { return true }
+        guard characters[place].isLetter else { return false }
+        var end = place
+        while end < characters.count, characters[end].isLetter { end += 1 }
+        let word = String(characters[place..<end]).lowercased()
+        return word.range(of: #"^(?:sin|cos|tan|sec|cosec|cot|ln|log|exp)[a-zθ]?$"#, options: .regularExpression) != nil
+    }
+
     /// Every equation written in the text: "y = 3x - 6", "x^2 + y^2 = 53", "2y = 10x + 4".
     private static func findEquations(in text: String) -> [Equation] {
         let characters = Array(text)
@@ -320,6 +335,9 @@ enum WordedGraphs {
             if start > 0, characters[start - 1] == "=", let last = left.range(of: #"[-+]?\s*\d*\s*[a-z](?:\^\d)?\s*$"#, options: .regularExpression) { left = String(left[last]) }
             left = left.trimmingCharacters(in: CharacterSet(charactersIn: " +-*/(."))
             var right = String(characters[(index + 1)..<end])
+            // It runs on into a root, a power, a modulus or a sin, cos or ln: "y = x² + 6√x" isn't y = x² + 6, and
+            // with one of its equations only half read nothing about the question can be answered here.
+            if end < characters.count, runsOn(characters, at: end) { return [] }
             // The next equation's left side, in a row of them: "y = 3x - 2 y = 5x".
             if end < characters.count, characters[end] == "=" {
                 right = right.replacingOccurrences(of: #"\s+[-+]?\s*\d*\s*[a-z](?:\^\d)?\s*$"#, with: "", options: .regularExpression)
@@ -507,8 +525,9 @@ enum WordedGraphs {
                 ?? groups(#"\b([xy])[- ]intercepts?\b"#, in: q.text)?[1],
               q.equations.count == 1, q.pairs.isEmpty, every(#"\b[xy][- ]?(?:axis|intercept)"#, in: q.text).count == 1 else { return nil }
         // Asked.swift answers these wordings from the equation text recognition finds, with a graph to go with it.
+        // ("How many times does it cross the x-axis?" wants a number, not the places.)
         let lower = q.text.lowercased()
-        guard !["y-intercept", "crosses the y-axis", "cuts the y-axis", "meets the y-axis", "intersects the y-axis",
+        guard !has(#"\bhow many\b|\bnumber of\b|\bhow far\b"#, lower), !["y-intercept", "crosses the y-axis", "cuts the y-axis", "meets the y-axis", "intersects the y-axis",
                 "x-intercept", "crosses the x-axis", "cuts the x-axis", "meets the x-axis", "intersects the x-axis"].contains(where: lower.contains) else { return nil }
         let equation = q.equations[0]
         let onY = axis.lowercased() == "y"
@@ -715,7 +734,7 @@ enum WordedGraphs {
                 d.points.append(Point(x: x, y: y))
             }
         }
-        if let m = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d.]*\s?[a-z])"#, in: phrase)?[1] { d.gradient = F.parse(m) }
+        if let m = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d.]*\s?[a-z])(?! ?(?:more|less|greater|bigger|smaller|times|lower|higher)\b)"#, in: phrase)?[1] { d.gradient = F.parse(m) }
         if let found = groups(#"\b(parallel|perpendicular) to (.+?)(?= that\b| which\b| and\b| through\b| passing\b|$)"#, in: phrase) {
             guard let o = reference(found[2], q) else { return nil }
             if found[1] == "parallel" { d.parallel.append(o) } else { d.perpendicular.append(o) }
@@ -1222,7 +1241,9 @@ enum WordedGraphs {
 
     private static func meeting(_ q: Question) -> Answer? {
         guard has(#"\b(?:intersect|intersects|intersecting|intersection|meet|meets|meeting|cross|crosses)\b"#, q.text), !has(#"\b[xy][- ]?axis\b"#, q.text),
-              q.equations.count == 2, has(#"\bcoordinates\b|\bwhere\b|\bsolve\b|\bwork out\b|\bfind\b"#, q.text) else { return nil }
+              q.equations.count == 2, has(#"\bcoordinates\b|\bwhere\b|\bsolve\b|\bwork out\b|\bfind\b"#, q.text),
+              // (Something worked out from where they meet isn't where they meet.)
+              !has(#"\b(?:length|distance|mid-? ?points?|gradient|area|perimeter|bisector|number of|circle|how (?:far|long|many))\b"#, q.text) else { return nil }
         let first = q.equations[0], second = q.equations[1]
         // A line with one letter still to find from a point on it ("y = 3x + p, A is (2, 7)").
         func fixed(_ e: Equation, _ known: [Point]) -> (Equation, String, F)? {
@@ -1256,7 +1277,15 @@ enum WordedGraphs {
             guard !det.isZero else { return nil }
             let x = (l.b * k.c - k.b * l.c) / det, y = (k.a * l.c - l.a * k.c) / det
             found = [Point(x: x, y: y)]
-            steps.append(Step("Solve the two equations together", "Where the lines meet, both are true at once.", [MathLine(.symbol("x"), x.expr), MathLine(.symbol("y"), y.expr)]))
+            // y = 4x − 3 and y = 9 − 2x say what y is already.
+            let ys = [a, b].compactMap { $0.left == .symbol("y") ? $0.right : $0.right == .symbol("y") ? $0.left : nil }
+            if ys.count == 2, !ys.contains(where: { $0.contains("y") }), ys.contains(where: { $0.contains("x") }) {
+                steps.append(Step("Make the two equal", "Where the lines cross, both give the same y.", [MathLine(ys[0], ys[1])]))
+                steps.append(Step("Solve for x", "Get the x terms on one side and the numbers on the other.", [MathLine(.symbol("x"), x.expr)]))
+                steps.append(Step("Put x into one of the equations to find y", "Either will do, because the point is on both lines.", [MathLine(.symbol("y"), y.expr)]))
+            } else {
+                steps.append(Step("Solve the two equations together", "Where the lines meet, both are true at once. Make one letter match in both, then add or subtract to lose it.", [MathLine(.symbol("x"), x.expr), MathLine(.symbol("y"), y.expr)]))
+            }
         } else if let f = curve(other), !l.isVertical, let m = l.gradient, let c = l.intercept {
             // f(x) = mx + c
             var g = f
@@ -1358,7 +1387,7 @@ enum WordedGraphs {
             inReference = Set(o.points)
             if relation[1].lowercased() == "parallel" { d.parallel.append(o) } else { d.perpendicular.append(o) }
         }
-        if let m = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d./]*[a-z(])"#, in: q.text)?[1] { d.gradient = F.parse(m) }
+        if let m = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d./]*[a-z(])(?! ?(?:more|less|greater|bigger|smaller|times|lower|higher)\b)"#, in: q.text)?[1] { d.gradient = F.parse(m) }
         // The line's own points: the rest.
         d.points = q.pairs.map(\.point).filter { !inReference.contains($0) }
         guard !d.points.isEmpty || d.gradient != nil else { return nil }
@@ -1477,7 +1506,7 @@ enum WordedGraphs {
     private static func gradient(_ q: Question) -> Answer? {
         let ask = #"\b(?:work out|find|calculate|what is|write down|circle) the gradient of (.+?)(?:\.|\?|$)"#
         guard every(ask, in: q.text).count == 1, !has(#"\b(?:work out|find|write down|give|state) (?:an |the )?equation of\b"#, q.text),
-              let found = groups(ask, in: q.text) else { return nil }
+              let found = groups(ask, in: q.text), !has(#"\b(?:perpendicular|parallel|normal|right[- ]angles|bisector|steep\w*)\b"#, found[1]) else { return nil }
         var phrase = found[1].replacingOccurrences(of: #"^(?:the )?(?:straight )?(?:line )?(?:segment )?(?:that )?(?:passing |passes |going |goes )?(?:through |joining |between |from )?(?:the points )?"#, with: "", options: .regularExpression)
         phrase = phrase.trimmingCharacters(in: .whitespaces)
         let ends = matches(pair, in: phrase)
@@ -1551,13 +1580,13 @@ enum WordedGraphs {
     }
 
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
         }
@@ -1565,7 +1594,7 @@ enum WordedGraphs {
 
     /// Each match with its groups and where it starts, in characters.
     private static func matches(_ pattern: String, in text: String) -> [(groups: [String], at: Int)] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
             guard let whole = Range(match.range, in: text) else { return nil }
             let groups = (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }

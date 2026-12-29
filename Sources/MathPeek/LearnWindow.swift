@@ -594,7 +594,23 @@ final class LearnModel {
         withAnimation(.easeOut(duration: 0.22)) { pan.height += shift }
     }
 
+    /// Trying it yourself is on only because a question was being tried by the pointer.
+    @ObservationIgnored var isTryingForBubble = false
+
+    /// Goes on from what's been seen by the pointer: an equation's lines so far are written in.
+    func start(after seen: Int) {
+        guard tryFirst, !fillsIn, case .solve(let equations, let unknowns) = solution.problem.kind, equations.count == 1, unknowns.count == 1 else { return }
+        let lines = stops.prefix(seen).compactMap { step -> String? in
+            guard step.lines.count == 1, step.lines[0].parts.count == 2, step.lines[0].parts.contains(where: { $0.contains(unknowns[0]) }) else { return nil }
+            return step.lines[0].text
+        }
+        guard !lines.isEmpty else { return }
+        myLines = lines + [""]
+        focusedLine = lines.count
+    }
+
     func setTryFirst(_ on: Bool) {
+        isTryingForBubble = false
         finishNote()
         tryFirst = on
         revealed = 0
@@ -1094,8 +1110,20 @@ final class LearnWindow {
         show([solution], selected: 0, angles: angles, tab: tab)
     }
 
-    func show(_ solutions: [Solution], selected: Int, angles: AngleUnit, tab: LearnTab = .route) {
+    /// `trying`: for a question that's being tried by the pointer, how many of its steps have been seen.
+    func show(_ solutions: [Solution], selected: Int, angles: AngleUnit, tab: LearnTab = .route, trying: Int? = nil) {
         guard !solutions.isEmpty else { return }
+        defer {
+            // (It stays as you left it if you're the one who turned it on.)
+            if let trying, let model {
+                let isYours = model.tryFirst && !model.isTryingForBubble
+                model.setTryFirst(true)
+                model.isTryingForBubble = !isYours
+                model.start(after: trying)
+            } else if let model, model.isTryingForBubble {
+                model.setTryFirst(false)
+            }
+        }
         // Its working is kept with its place in the history, for opening it again.
         if !History.isDemo { history.add(solutions, selected: selected) }
         if let model, let window {
@@ -1114,6 +1142,7 @@ final class LearnWindow {
     /// Opens the window with nothing to work out: as it was left, or, the first time, on the
     /// field for typing a problem.
     func open() {
+        if let model, model.isTryingForBubble, window?.isVisible != true { model.setTryFirst(false) }
         if let window {
             bringForward(window)
         } else {

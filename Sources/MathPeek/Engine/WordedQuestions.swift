@@ -6,7 +6,21 @@ import Foundation
 /// engine works out, with the steps that turn the words into the sum put in front.
 enum Worded {
     static func problem(_ input: String) -> Problem? {
+        // (A sum said in words goes first, since every word of the question has its place in it.)
+        if let sum = SumAsks.problem(input) { return sum }
+        if SumAsks.isOnlyTold(input) { return nil }
+        // (Lines, curves and functions are read phrase by phrase, every word of them accounted for, so they go first.)
+        if let found = GraphQuestions.problem(input), isAnswerable(found) { return found }
+        // Algebra by its instruction alone: "Multiply out 4x(3x + 2)", "Make t the subject of v = u + at".
+        if let algebra = AlgebraWords.problem(input), isAnswerable(algebra) { return algebra }
+        if let sequence = SequenceWords.problem(input), isAnswerable(sequence) { return sequence }
+        if let equation = EquationWords.problem(input), isAnswerable(equation) { return equation }
+        // (The kinds of number question that account for every word that matters go first.)
+        if let known = NumberWords.problem(input) { return known }
         let display = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let found = StatsTopics.problem(display) { return found }
+        if var problem = Science.problem(display) { problem.text = display; return problem }
+        if let shape = Geometry.problem(display) { return shape }
         guard let question = read(display) else { return nil }
         let text = question.text
         guard text.count <= 900 else { return nil }
@@ -20,8 +34,8 @@ enum Worded {
                 { sequence(text, question) }, { ratioForms(text) }, { labelled(text, question) }, { ratio(text, question) }, { statistic(text, question) },
                 { conversion(text, question) }, { units(text) }, { measures(text) }, { percentages(text, money: question.money) }, { costs(text, question) },
                 { combos(question) }, { shorts(text, question) },
-                { shapes(text) }, { points(text) }, { algebra(text) }, { estimate(text, question) }, { angles(text) },
-                { share(text) }, { rate(text) }, { factors(text) }, { rounding(text) }, { phrase(text) },
+                { points(text) }, { algebra(text) }, { estimate(text, question) }, { angles(text) },
+                { share(text) }, { rate(text) }, { factors(text) }, { phrase(text) },
             ]
             // (One the engine can't answer would only stand in the way of the kinds and the solvers tried after it.)
             for kind in kinds {
@@ -43,7 +57,7 @@ enum Worded {
     private static func chosenAsk(_ text: String, _ asks: [String]) -> Int? {
         var places: [(index: Int, at: String.Index)] = []
         for (index, pattern) in asks.enumerated() {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { continue }
             for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                 if let range = Range(match.range, in: text) { places.append((index, range.lowerBound)) }
             }
@@ -106,6 +120,7 @@ enum Worded {
         }
         if inPower { plain += ")" }
         raw = plain.replacingOccurrences(of: #"\^\((\d)\)"#, with: "^$1", options: .regularExpression)
+        raw = SumText.withoutCommasInWords(raw)
         // Letters from other alphabets that were read for ones that look the same: Cyrillic а for a, В for B.
         let alike: [Character: Character] = ["а": "a", "А": "A", "В": "B", "в": "b", "С": "C", "с": "c", "Е": "E", "е": "e", "Н": "H", "К": "K", "к": "k", "М": "M", "О": "O", "о": "o", "Р": "P", "р": "p",
                                               "Т": "T", "Х": "X", "х": "x", "У": "Y", "у": "y", "ѕ": "s", "і": "i", "ј": "j", "ԁ": "d", "д": "g", "З": "3", "з": "3", "п": "n", "П": "π", "л": "π", "†": "t", "и": "u"]
@@ -208,7 +223,7 @@ enum Worded {
         guard case .evaluate(let expr) = problem.kind, let size = amount(expr) else { return problem }
         if has(#"answer in standard form"#, text), size > 0 {
             return told(Format.text(expr), [MathLine(.symbol(standard(size)))],
-                        problem.lead + [Step("Work it out", "", [MathLine(expr, plain(size))]), Step("Write it in standard form", standardWords)])
+                        problem.lead + (problem.lead.isEmpty ? FractionSums.standardStart(Format.text(expr)).map { [$0] } ?? [] : []) + [Step("Work it out", "", [MathLine(expr, plain(size))]), Step("Write it in standard form", standardWords)])
         }
         if let asked = groups(#"answer (?:correct )?to (\d) (decimal places?|significant figures?)"#, in: text), let places = Int(asked[1]) {
             let isDecimal = asked[2].lowercased().hasPrefix("d")
@@ -222,13 +237,8 @@ enum Worded {
     }
 
     private static func roundedValue(_ size: Double, places: Int, significant: Bool) -> Double? {
-        if significant {
-            guard size != 0, places >= 1 else { return nil }
-            let scale = pow(10, Double(places) - 1 - floor(log10(abs(size))))
-            return (size * scale).rounded(.toNearestOrAwayFromZero) / scale
-        }
-        let scale = pow(10, Double(places))
-        return (size * scale).rounded(.toNearestOrAwayFromZero) / scale
+        if significant { guard size != 0, places >= 1 else { return nil } }
+        return NSDecimalNumber(decimal: RoundedNumber.places(size, significant ? RoundedNumber.places(ofFigures: places, in: size) : places)).doubleValue
     }
 
     /// "Circle your answer" comes with the answers to choose from: one worked out here that
@@ -245,13 +255,13 @@ enum Worded {
     private static let number = #"-?\d+(?:\.\d+)?(?:/\d+)?"#
 
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     private static func all(_ pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
     }
 
@@ -288,7 +298,7 @@ enum Worded {
 
     /// Every match of a pattern, as its captured groups.
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
         }
@@ -485,7 +495,7 @@ enum Worded {
         if let more = groups("([A-Z][a-z]+) (?:has|gets|receives|got|is given) (\(number)) more than ([A-Z][a-z]+)", in: text),
            let a = part(more[1]), let b = part(more[3]), let amount = Double(more[2]), parts[a] > parts[b] {
             given = (amount, parts[a] - parts[b], "\(more[1]) has \(Format.text(whole(parts[a] - parts[b]))) more parts than \(more[3])")
-        } else if let one = groups("([A-Z][a-z]+) (?:has|gets|receives|got|is given) (\(number))\\b(?! more)", in: text), let a = part(one[1]), let amount = Double(one[2]) {
+        } else if !has(#"\b(?:more|less|fewer) than\b"#, text), let one = groups("([A-Z][a-z]+) (?:has|gets|receives|got|is given) (\(number))\\b(?! more)", in: text), let a = part(one[1]), let amount = Double(one[2]) {
             given = (amount, parts[a], "\(one[1]) has \(Format.text(whole(parts[a]))) parts")
         } else if let total = groups("(?:share|shares|shared|divide|divides|divided|split|splits) (\(number))", in: text), let amount = Double(total[1]) {
             given = (amount, sum, "There are \(Format.text(whole(sum))) parts altogether")
@@ -494,8 +504,19 @@ enum Worded {
         // What's asked for.
         var wanted: (parts: Double, words: String)?
         if text.range(of: #"altogether|in total|total amount|how much money (?:is|was) there"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            wanted = (sum, "all \(Format.text(whole(sum))) parts")
-        } else if let who = groups(#"how (?:much|many)[^.?]*? (?:does|did|will) ([A-Z][a-z]+) (?:get|have|receive)"#, in: text), let a = part(who[1]) {
+            // ("How much do Ann and Bob get in total?" is only their parts.)
+            let asking = groups(#"(?:how (?:much|many)|work out|find|calculate|what is)[^.?]*[.?]?$"#, in: text)?[0] ?? ""
+            let named = every(#"(?-i:\b([A-Z][a-z]+)\b)"#, in: asking).map { $0[1] }.filter { !has(#"^(?:how|work|find|calculate|what|give|write)$"#, $0) }
+            if named.isEmpty { wanted = (sum, "all \(Format.text(whole(sum))) parts") }
+            else {
+                let theirs = named.compactMap(part)
+                guard theirs.count == named.count, Set(theirs).count == theirs.count, !has(#"\bthan\b|\bleft\b|\bnow\b|\beach\b|\bgives?\b|\bgave\b|\bspen[dt]s?\b"#, asking) else { return nil }
+                let size = theirs.map { parts[$0] }.reduce(0, +)
+                wanted = (size, theirs.count == 1 ? "\(named[0])'s \(Format.text(whole(size))) parts" : "\(named.dropLast().joined(separator: ", ")) and \(named.last!)'s parts, \(theirs.map { written(parts[$0]) }.joined(separator: " + ")) = \(written(size))")
+            }
+        // (Only the whole of a share: not "how much more does Cal get than Amy", nor what one of them has left after giving some away.)
+        } else if let who = groups(#"how (?:much|many)(?! (?:more|less|fewer)\b)[^.?]*? (?:does|did|will) ([A-Z][a-z]+) (?:get|have|receive)(?![^.?]*\b(?:left|more|less|fewer|than|now|after)\b)"#, in: text), let a = part(who[1]),
+                  !has(#"\bgives?\b|\bgave\b|\bspends?\b|\bspent\b|\bloses?\b|\blost\b|\bthen\b"#, text) {
             wanted = (parts[a], "\(who[1])'s \(Format.text(whole(parts[a]))) parts")
         }
         let one = Expr.multiply([whole(given.amount), .power(whole(given.parts), .minusOne)])
@@ -515,7 +536,7 @@ enum Worded {
                 let lines = zip(parts, shares).map { MathLine(.symbol("\(written($0)) part\($0 == 1 ? "" : "s")"), plain($1)) }
                 return told("\(written(given.amount)) in the ratio \(parts.map(written).joined(separator: " : "))",
                             [MathLine(.symbol(shares.map(show).joined(separator: shares.count == 2 ? " and " : ", ")))],
-                            [onePart, Step("Multiply up", "Each share is its number of parts.", lines)])
+                            [onePart, Step("Multiply up", "Multiply each number of parts by what one part is worth.", lines)])
             }
         }
         // "Ed gives Fay some of his money. Fay now has the same amount as Ed. How much does Ed give Fay?"
@@ -579,46 +600,8 @@ enum Worded {
            let sizes = listed(text, question), sizes.count == total - 1 {
             return missing(mean: mean, total: total, sizes: sizes)
         }
-        // What's asked for has to be the mean (or median, mode, range) itself, of a list that's all there.
-        guard let asked = groups(#"(?:work out|find|calculate|write down|what is|circle) the (inter-?quartile range|lower quartile|upper quartile|median|mean|mode|modal (?:value|number)|range)\b(?! of (?:each|the masses|[a-z]+'s))"#, in: text)?[1].lowercased(),
-              !has(#"\b(?:is|are) now\b|\bextra\b|\banother\b|\bremoved\b|\bis added\b|\bjoins\b|\bleaves\b|\breplaced\b|\bmissing\b|\bnew\b"#, text),
-              let sizes = listed(text, question) else { return nil }
-        let sorted = sizes.sorted()
-        // (Numbers evenly spaced along a scale, 0 10 20 … 150, are an axis, not the data. And
-        // what a box plot, histogram or chart shows isn't in the words.)
-        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }
-        if sorted.count >= 6, let step = gaps.first, step > 0, gaps.allSatisfy({ abs($0 - step) < 1e-9 }) { return nil }
-        if has(#"\bbox plot\b|\bhistogram\b|\bcumulative frequency\b|\bscatter\b|\bbar chart\b|\bpie chart\b|\bfrequency polygon\b"#, text) { return nil }
-        let listed = sorted.map(written).joined(separator: ", ")
-        switch asked {
-        case "mean":
-            let sum = Expr.add(sizes.map(plain))
-            return made(.multiply([sum, .power(.integer(sizes.count), .minusOne)]), decimals: true,
-                        [Step("Add them up and share out", "The mean is the total divided by how many numbers there are: \(sizes.count) here.")])
-        case "median":
-            let middle = sorted.count / 2
-            let lead = Step("Put them in order", "The median is the middle one. With an even number of them, it's halfway between the middle two.", [MathLine(.symbol(listed))])
-            return sorted.count % 2 == 1 ? made(plain(sorted[middle]), decimals: true, [lead])
-                : made(.multiply([.add([plain(sorted[middle - 1]), plain(sorted[middle])]), .power(.two, .minusOne)]), decimals: true, [lead])
-        case "mode", "modal value", "modal number":
-            let counts = Dictionary(grouping: sorted, by: { $0 }).mapValues(\.count)
-            guard let most = counts.values.max(), most >= 2, counts.filter({ $0.value == most }).count == 1, let mode = counts.first(where: { $0.value == most })?.key else { return nil }
-            return made(plain(mode), decimals: true, [Step("Count each number", "The mode is the one that comes up most: \(written(mode)) is there \(most) times.", [MathLine(.symbol(listed))])])
-        case "range":
-            return made(.add([plain(sorted[sorted.count - 1]), .multiply([.minusOne, plain(sorted[0])])]), decimals: true,
-                        [Step("Find the biggest and the smallest", "The range is the biggest take away the smallest.", [MathLine(.symbol(listed))])])
-        default:
-            // Quartiles, where they fall on numbers of the list: 7, 11, 15… numbers.
-            guard (sorted.count + 1) % 4 == 0 else { return nil }
-            let quarter = (sorted.count + 1) / 4
-            let low = sorted[quarter - 1], high = sorted[3 * quarter - 1]
-            let lead = Step("Put them in order", "With \(sorted.count) numbers, the lower quartile is number \(quarter) and the upper quartile is number \(3 * quarter).",
-                            [MathLine(.symbol(listed)), MathLine(.symbol("lower quartile"), plain(low)), MathLine(.symbol("upper quartile"), plain(high))])
-            if asked == "lower quartile" { return made(plain(low), decimals: true, [lead]) }
-            if asked == "upper quartile" { return made(plain(high), decimals: true, [lead]) }
-            return made(.add([plain(high), .multiply([.minusOne, plain(low)])]), decimals: true,
-                        [lead, Step("Take the lower from the upper", "The inter-quartile range is the upper quartile take away the lower quartile.")])
-        }
+        // (A list's own mean, median, mode, range and quartiles are read by DataLists, before this.)
+        return nil
     }
 
     /// The number that's left out, from the mean of all of them.
@@ -768,7 +751,8 @@ enum Worded {
 
     private static func sums(_ text: String) -> Problem? {
         // "Circle the answer to 150 ÷ 5". A minus sign with a space only before it starts the next number.
-        if let found = groups(#"the answer to (-?\d+(?:\.\d+)?(?:(?: [-+] | ?[×÷*/] ?)\(?-?\d+(?:\.\d+)?\)?)+)"#, in: text), let expr = sum(found[1]), expr.symbols.isEmpty {
+        // (Not "How many decimal places are there in the answer to 0.3 × 0.04?", or "Is the answer to 3.2 × 5 a whole number?")
+        if let found = groups(#"(?:^|[.?:\n] ?|\b(?:circle|tick|work out|find|write down|calculate|what is|what's|give|state|estimate|(?:these|one) is) )the answer to (-?\d+(?:\.\d+)?(?:(?: [-+] | ?[×÷*/] ?)\(?-?\d+(?:\.\d+)?\)?)+)(?=\s*(?:$|[.?,\n:(\[]|[-−–]?\d))"#, in: text), let expr = sum(found[1]), expr.symbols.isEmpty {
             return made(expr, decimals: found[1].contains("."), [])
         }
         // "A number is divided by 8. The answer is 43 remainder 5. Work out the number."
@@ -790,7 +774,7 @@ enum Worded {
                         [Step("Turn it over", "The reciprocal is 1 divided by it, and 1 ÷ \(base)\(raisedDigits(power)) is \(base) to the power \(-power): a minus sign on a power means one over.")])
         }
         // "Circle the reciprocal of 4"
-        if let found = groups(#"(?:work out|write down|circle|find|what is)(?: the value of)? the reciprocal of (\#(number))(?!\d|\^|\.\d| ?[×÷*/+^]| - \d| ?x ?[\d(])"#, in: text), let n = exact(found[1]), let size = amount(n), size != 0 {
+        if let found = groups(#"(?:work out|write down|circle|find|what is)(?: the value of)? the reciprocal of (\#(number))(?!\d|\^|\.\d| \d| ?[×÷*/+^]| - \d| ?x ?[\d(]|[a-z(√])"#, in: text), let n = exact(found[1]), let size = amount(n), size != 0 {
             return made(.power(n, .minusOne), decimals: false, [Step("Turn it over", "The reciprocal of a number is 1 divided by it.")])
         }
         // "Circle the value of the digit 7 in 9.17"
@@ -826,7 +810,7 @@ enum Worded {
             return problem
         }
         // "Circle the value of sin 90°" (and nothing more after it that belongs to the sum)
-        if let found = groups(#"(?:value of|work out|write down) (sin|cos|tan) ?\(?(\d+(?:\.\d+)?) ?°\)?(?! ?[×÷*/+^-]| ?x\b)"#, in: text), let expr = Parser.expression("\(found[1].lowercased())(\(found[2]))") {
+        if let found = groups(#"(?:value of|work out|write down) (sin|cos|tan) ?\(?(\d+(?:\.\d+)?) ?°\)?(?! ?[×÷*/+^−-]| ?x\b| ?\(| ?(?:sin|cos|tan))"#, in: text), let expr = Parser.expression("\(found[1].lowercased())(\(found[2]))") {
             var problem = made(expr, decimals: false, [])
             problem.angles = .degrees
             return problem
@@ -855,7 +839,7 @@ enum Worded {
             guard written.range(of: #"^[-\d.,() ×x*÷/+^]+$"#, options: .regularExpression) != nil, let expr = sum(written.replacingOccurrences(of: "x", with: "×")), expr.symbols.isEmpty,
                   let size = amount(expr), size > 0, size.isFinite else { return nil }
             let read = written == found[1] ? "" : "Read as \(written.replacingOccurrences(of: "^(", with: "^").replacingOccurrences(of: ")", with: "")): the power of ten is written small and raised. "
-            return told(found[1], [MathLine(.symbol(standard(size)))], [Step("Work it out", read, [MathLine(expr, plain(size))]), Step("Write it in standard form", standardWords)])
+            return told(found[1], [MathLine(.symbol(standard(size)))], (FractionSums.standardStart(written).map { [$0] } ?? []) + [Step("Work it out", read, [MathLine(expr, plain(size))]), Step("Write it in standard form", standardWords)])
         }
         return nil
     }
@@ -863,6 +847,8 @@ enum Worded {
     /// "Write 42 as a product of its prime factors."
     private static func primeFactors(_ text: String) -> Problem? {
         guard let found = groups(#"(?:write|express|give) (\d+) as (?:a|the) product of (?:its )?(?:prime factors|primes)|product of (?:the )?prime factors of (\d+)"#, in: text),
+              // (Another question after it wants more than the primes.)
+              !has(#"\bprimes?(?: factors)?\b[^.?]*[.?;,] ?(?:\([a-z]\) ?)?(?:hence|find|work out|use|using your|write down|what|how|calculate|show|explain)\b"#, text),
               let n = Int(found[1].isEmpty ? found[2] : found[1]), n >= 2, n < 1_000_000_000 else { return nil }
         let parts = primes(of: n)
         var lines: [MathLine] = []
@@ -877,7 +863,8 @@ enum Worded {
             product = counted.keys.sorted().map { counted[$0]! > 1 ? "\($0)\(raisedDigits(counted[$0]!))" : "\($0)" }.joined(separator: " × ")
         }
         return told("\(n)", [MathLine(.symbol(product))],
-                    [Step("Divide by the smallest prime that goes in, again and again", parts.count == 1 ? "\(n) is a prime number already." : "The primes divided by, multiplied together, make \(n).", lines)])
+                    [Step("Divide by the smallest prime that goes in, again and again", parts.count == 1 ? "\(n) is a prime number already." : "The primes divided by, multiplied together, make \(n).", lines)
+                        .hinted(nil, "Carry on until you get to 1. Then multiply together the primes you divided by.")])
     }
 
     // MARK: Bounds of a formula
@@ -959,7 +946,8 @@ enum Worded {
     /// "The length of a fence panel is 160 cm to the nearest 10 cm. Complete the error interval."
     private static func bounds(_ text: String, _ display: String) -> Problem? {
         guard let asked = groups(#"error interval|\b(upper|lower) bound|\b(least|smallest|minimum|lowest|greatest|largest|maximum|highest) possible"#, in: text),
-              !has(#"\barea\b|\btotal\b|altogether|\bsum\b|difference|\bboth\b|\bshow that\b|\bprove\b|\bexplain\b|\breasons?\b|degree of accuracy|\bby considering\b"#, text) else { return nil }
+              !has(#"\barea\b|\btotal\b|altogether|\bsum\b|difference|\bboth\b|\bshow that\b|\bprove\b|\bexplain\b|\breasons?\b|degree of accuracy|\bby considering\b|\beach\b|\bleft\b|\bremain|\bcut off\b|\bsmallest and (?:the )?(?:largest|greatest)\b|\bleast and (?:the )?(?:largest|greatest|most)\b"#, text)
+                || has(#"\beach side of a regular\b"#, text) else { return nil }
         // A bound that is itself given rounded ("The lower bound for D is 78.6003 correct to 6 significant figures") isn't a measurement,
         // and a bound asked for a letter worked out from others is `formulaBounds`'s.
         guard !has(#"\bbound\b[a-z ]*? (?-i:[A-Za-z] )?(?:is|=) ?\d"#, text), !has(#"\bbound (?:for|of) (?:the value of )?(?-i:[A-Za-z])\b(?! ?=)"#, text) else { return nil }
@@ -1018,18 +1006,19 @@ enum Worded {
         if sides > 1 {
             (low, high) = (low * sides, high * sides)
             return told("perimeter", [MathLine(.symbol("\(written(low)) ≤ perimeter < \(written(high))"))],
-                        [Step("Find the least and most one side can be", "It's rounded to the nearest \(written(step)), and half of that is \(written(step / 2)): from \(written(size - step / 2)) up to \(written(size + step / 2))."),
+                        [Step("Find the least and most one side can be", "It's rounded to the nearest \(written(step)), and half of that is \(written(step / 2)): from \(written(size - step / 2)) up to \(written(size + step / 2)).").hinted(nil, "It's rounded to the nearest \(written(step)), so halve that. Take it off for one end, and add it on for the other."),
                          Step("Multiply by the number of sides", "All \(written(sides)) sides are the same, so the perimeter is \(written(sides)) times as much at each end.")])
         }
         let lead = Step("Go half the rounding unit each way", "It's rounded to the nearest \(written(step)), and half of that is \(written(step / 2)).",
                         [MathLine(.symbol("smallest"), .symbol("\(measure[1]) − \(written(step / 2))"), plain(low)), MathLine(.symbol("largest"), .symbol("\(measure[1]) + \(written(step / 2))"), plain(high))])
+            .hinted("Go half a step each way", "It's rounded to the nearest \(written(step)), so halve that. Take it off for the lower end, and add it on for the upper end.")
         if asked[0].lowercased() == "error interval" {
             // The letter it's called: from the interval's own blank, or "the error interval for length L".
             let name = groups(#"[≤⩽] ?([A-Za-z]+) ?<"#, in: display)?[1] ?? groups(#"error interval for (?:the )?(?:[a-z]+,? )?(?-i:([A-Za-z]))(?![A-Za-z])"#, in: text)?[1] ?? "x"
             return told("\(measure[1]) to the nearest \(written(step))", [MathLine(.symbol("\(written(low)) ≤ \(name) < \(written(high))"))],
                         [lead, Step("Write the interval", "\(written(low)) is included. \(written(high)) isn't: it would round up.")])
         }
-        let wantsUpper = has(#"\bupper bound|\b(?:greatest|largest|maximum|highest) possible"#, text), wantsLower = has(#"\blower bound|\b(?:least|smallest|minimum|lowest) possible"#, text)
+        let wantsUpper = has(#"\bupper bound|\bupper and lower bounds|\blower and upper bounds|\b(?:greatest|largest|maximum|highest) possible"#, text), wantsLower = has(#"\blower bound|\bupper and lower bounds|\blower and upper bounds|\b(?:least|smallest|minimum|lowest) possible"#, text)
         // Things that are counted come in whole numbers: 8400 people to the nearest 100 is at most 8449.
         let isCounted = !measure[3].isEmpty || (measure[2].isEmpty && has(#"\battendance\b|\bpopulation\b|\bnumber of (?:\#(counted))\b"#, text))
         if isCounted, wantsUpper != wantsLower, has(#"(?:least|smallest|minimum|lowest|greatest|largest|maximum|highest) possible"#, text) {
@@ -1076,7 +1065,7 @@ enum Worded {
     }
 
     private static func sequence(_ text: String, _ question: Question) -> Problem? {
-        guard has(#"\bsequence\b|\bterms?\b|\bprogression\b|\btriangular numbers\b"#, text) else { return nil }
+        guard has(#"\bsequence\b|\bterms?\b|\bprogression\b|\btriangular numbers\b"#, text), !SequenceWords.isMiscounted(text) else { return nil }
         // "A linear sequence has 2nd term = 6 and 5th term = 18. Work out the nth term."
         let given = every(#"\b(\d+)(?:st|nd|rd|th) term (?:=|is|has value) ?(\#(number))(?!\d|\.\d|[a-z(]| ?[-+*×/^])"#, in: text)
         if has(#"\b(?:linear|arithmetic) (?:sequence|progression)\b"#, text), given.count == 2, question.lists.isEmpty, !has(#"term ?[-+×*]|\bsum\b|\bproduct\b"#, text),
@@ -1116,7 +1105,9 @@ enum Worded {
             return wanted == 1 ? made(plain(next[0]), decimals: true, lead) : told("next \(wanted) terms", [MathLine(.symbol(next.map(written).joined(separator: wanted == 2 ? " and " : ", ")))], lead)
         }
         // "Work out an expression for the nth term."
-        if has(#"(?:work out|find|write down|write|circle|give) (?:an |the )?(?:expression(?:,? in terms of n,?)? for )?(?:the )?nth term"#, text), !has(#"nth term (?:is|=|of [a-z ]+ is)"#, text) {
+        if has(#"(?:work out|find|write down|write|circle|give) (?:an |the )?(?:expression(?:,? in terms of n,?)? for )?(?:the )?nth term"#, text), !has(#"nth term (?:is|=|of [a-z ]+ is)"#, text),
+           // (More is asked after it, and that would be left out.)
+           !has(#"nth term\b.*\b(?:find|work out|calculate|write down|which|how many|hence|explain|show|prove|is [−-]?\d+)\b"#, text) {
             // (−1 is read as −1 × 1: made one number, as the engine's sequences want.)
             let exact = terms.compactMap { exact($0).map(Simplify.run) }
             guard exact.count == terms.count else { return nil }
@@ -1244,6 +1235,8 @@ enum Worded {
             return made(size * plain(from.size / to.size), decimals: true, [Step("Use how many of one make the other", "1 \(single(asked[3])) is \(written(from.size / to.size)) \(asked[1]), so multiply by \(written(from.size / to.size)).")])
         }
         guard let found = groups(#"(?:convert|change) (\d+(?:\.\d+)?(?: \d+/\d+)?) ([a-z]+(?: [a-z]+)?) (?:in)?to ([a-z]+(?: [a-z]+)?)"#, in: text) else { return nil }
+        // More after it, "… and 3 m to cm", "Hence work out how long …", or a unit that goes on ("to cm³"): not that one change alone.
+        if let place = text.range(of: found[0], options: .caseInsensitive), has(#"^ ?(?:\^|²|³|/|\d)|\band \d|\bhence\b|\bthen\b|\bhow (?:long|many|far|fast|much)\b|\bwork out\b|\bcalculate\b"#, String(text[place.upperBound...])) { return nil }
         // 3 1/2 is three and a half.
         let pieces = found[1].split(separator: " ").map(String.init)
         guard let whole = value(pieces[0]), let size = pieces.count == 2 ? value(pieces[1]).map({ Simplify.run(whole + $0) }) : whole else { return nil }
@@ -1269,7 +1262,11 @@ enum Worded {
         }
         if !stated.isEmpty {
             if let direct = link(from, to) {
-                return made(size * direct.factor, decimals: true, [Step("Use what's given", "\(direct.words), so 1 \(from[0]) is \(Format.text(Simplify.run(direct.factor))) of the other.")])
+                // "1 pound = 1.15 euro, so divide by 1.15."
+                let rate = stated.first { same($0.from, from) && same($0.to, to) || same($0.to, from) && same($0.from, to) }, isForwards = rate.map { same($0.from, from) && same($0.to, to) } ?? true
+                let own = rate.map { isForwards ? $0.a : $0.b } ?? .one, other = rate.map { isForwards ? $0.b : $0.a } ?? direct.factor
+                let ways = (amount(own) == 1 ? [] : ["divide by \(written(amount(own) ?? 1))"]) + (amount(other) == 1 ? [] : ["multiply by \(written(amount(other) ?? 1))"])
+                return made(size * direct.factor, decimals: true, [Step("Use what's given", "\(direct.words), so \(ways.isEmpty ? "it's the same number" : ways.joined(separator: ", then ")).")])
             }
             // Through a unit both facts share: gallons to cubic feet to cubic metres.
             for middle in stated.flatMap({ [$0.from, $0.to] }) where !same(middle, from) && !same(middle, to) {
@@ -1294,6 +1291,9 @@ enum Worded {
 
     private static func measures(_ text: String) -> Problem? {
         let ask = #"(?:work out|calculate|find|circle|what is)"#
+        // The unit the question wants, where it says ("in g/cm³", "in kilograms", "in pascals"): an answer in any other is wrong.
+        func isWanted(_ unit: Measure) -> Bool { Measure.asked(in: text).map { abs($0.size / unit.size - 1) < 1e-9 && $0.isLike(unit) } ?? true }
+        func per(_ top: String, _ bottom: String, _ power: Int) -> Measure { Measure([.init(symbol: top, power: 1), .init(symbol: bottom.lowercased(), power: -power)]) }
         if has(#"\bdensity\b"#, text), !has("population", text), let asked = groups("\(ask) the (mass|volume|density)\\b", in: text)?[1].lowercased() {
             let volumes = every(#"\bvolume(?: of| is|=)? ?(\#(number)) ?(mm|cm|m)\^?3"#, in: text)
             let masses = every(#"\bmass(?: of| is|=)? ?(\#(number)) ?(kg|g|kilograms?|grams?)\b"#, in: text)
@@ -1302,7 +1302,7 @@ enum Worded {
             switch asked {
             case "mass":
                 guard volumes.count == 1, densities.count == 1, masses.isEmpty, volumes[0][2].lowercased() == densities[0][3].lowercased(),
-                      let volume = value(volumes[0][1]), let density = value(densities[0][1]) else { return nil }
+                      let volume = value(volumes[0][1]), let density = value(densities[0][1]), isWanted(Measure(densities[0][2].lowercased())) else { return nil }
                 let lead = Step("Mass is density times volume", "Each \(volumes[0][2])³ has a mass of \(densities[0][1]) \(densities[0][2]), and there are \(volumes[0][1]) of them. The answer is in \(densities[0][2]).")
                 if has(unitsAsked, text), let size = amount(density * volume) { return told("\(densities[0][1]) × \(volumes[0][1])", [MathLine(.symbol("\(written(size)) \(densities[0][2].lowercased())"))], [lead]) }
                 return made(density * volume, decimals: true, [lead])
@@ -1330,7 +1330,8 @@ enum Worded {
                 }
                 return made(volume, decimals: true, steps)
             default:
-                guard masses.count == 1, volumes.count == 1, densities.isEmpty, let mass = value(masses[0][1]), let volume = value(volumes[0][1]), amount(volume) ?? 0 > 0 else { return nil }
+                guard masses.count == 1, volumes.count == 1, densities.isEmpty, let mass = value(masses[0][1]), let volume = value(volumes[0][1]), amount(volume) ?? 0 > 0,
+                      isWanted(per(weight(masses[0][2]), volumes[0][2], 3)) else { return nil }
                 return made(mass / volume, decimals: true, [Step("Density is mass divided by volume", "The answer is in \(weight(masses[0][2]))/\(volumes[0][2])³.")])
             }
         }
@@ -1339,6 +1340,7 @@ enum Worded {
             let forces = every(#"\bforce of (\#(number)) ?(?:newtons?|n)\b"#, in: text), areas = every(#"\barea of (\#(number)) ?(square metres|square centimetres|m\^?2|cm\^?2)"#, in: text)
             guard forces.count == 1, areas.count == 1, let force = value(forces[0][1]), let area = value(areas[0][1]), amount(area) ?? 0 > 0 else { return nil }
             let square = areas[0][2].lowercased().contains("c") ? "cm²" : "m²"
+            guard isWanted(per("N", square == "m²" ? "m" : "cm", 2)) else { return nil }
             let lead = [Step("Pressure is force divided by area", "The answer is in newtons per \(square == "m²" ? "square metre" : "square centimetre") (N/\(square)).", [MathLine(force / area, Simplify.run(force / area))])]
             if has(unitsAsked, text), let size = amount(force / area) { return told("\(forces[0][1]) ÷ \(areas[0][1])", [MathLine(.symbol("\(written(size)) N/\(square)"))], lead) }
             return made(force / area, decimals: true, [lead[0]])
@@ -1352,7 +1354,9 @@ enum Worded {
         let hundred = Expr.integer(100)
         // "Work out the percentage increase from 80 to 280"
         if let found = groups(#"(?:work out|find|calculate|write down|what is) the percentage (increase|decrease|change|reduction|profit|loss) from (\#(number)) to (\#(number))(?!\d|\.\d| ?%)"#, in: text),
-           let before = value(found[2]), let after = value(found[3]), let a = amount(before), let b = amount(after), a > 0 {
+           let before = value(found[2]), let after = value(found[3]), let a = amount(before), let b = amount(after), a > 0,
+           // (From one year to another: the years aren't the amounts.)
+           !(has(#"^(?:19|20)\d\d$"#, found[2]) && has(#"^(?:19|20)\d\d$"#, found[3]) && every(number, in: text).count > 2) {
             let down = ["decrease", "reduction", "loss"].contains(found[1].lowercased())
             guard found[1].lowercased() == "change" || (down ? b < a : b > a) else { return nil }
             let change = down ? before - after : after - before
@@ -1369,8 +1373,8 @@ enum Worded {
             let multiplier = down ? Expr.one - rate / hundred : Expr.one + rate / hundred
             guard let size = amount(multiplier), size > 0 else { return nil }
             return made(after / multiplier, decimals: true,
-                        [Step("Find the multiplier", "\(down ? "Going down" : "Going up") by \(found[2])% is multiplying by \(written(size)).", [MathLine(.symbol("original × \(written(size))"), after)]),
-                         Step("Undo it", "Divide by \(written(size)) to get back to the original.")])
+                        [Step("Find the multiplier", "\(down ? "Going down" : "Going up") by \(found[2])% is multiplying by \(written(size)).", [MathLine(.symbol("original × \(written(size))"), after)]).hinted(nil, down ? "Take the \(found[2])% from 100%, then divide by 100 to write it as a decimal." : "Add the \(found[2])% to 100%, then divide by 100 to write it as a decimal."),
+                         Step("Undo it", "Divide by \(written(size)) to get back to the original.").hinted("Divide to get back to the original", "You know the amount after the change, so go backwards: divide by the multiplier.")])
         }
         // "The mass is 2200000 kg. This value is a 12% reduction from the original mass. Work out the original mass."
         if let found = groups("(\(number)) ?[a-z]*\\.? this (?:[a-z]+ )?is an? (\(number)) ?% (reduction|decrease|increase|rise) (?:from|on|of|in) the original", in: text),
@@ -1379,8 +1383,8 @@ enum Worded {
             let multiplier = down ? Expr.one - rate / hundred : Expr.one + rate / hundred
             guard let size = amount(multiplier), size > 0 else { return nil }
             return made(after / multiplier, decimals: true,
-                        [Step("Find the multiplier", "\(down ? "A reduction" : "An increase") of \(found[2])% is multiplying by \(written(size)).", [MathLine(.symbol("original × \(written(size))"), after)]),
-                         Step("Undo it", "Divide by \(written(size)) to get back to the original.")])
+                        [Step("Find the multiplier", "\(down ? "A reduction" : "An increase") of \(found[2])% is multiplying by \(written(size)).", [MathLine(.symbol("original × \(written(size))"), after)]).hinted(nil, down ? "Take the \(found[2])% from 100%, then divide by 100 to write it as a decimal." : "Add the \(found[2])% to 100%, then divide by 100 to write it as a decimal."),
+                         Step("Undo it", "Divide by \(written(size)) to get back to the original.").hinted("Divide to get back to the original", "You know the amount after the change, so go backwards: divide by the multiplier.")])
         }
         // "The value of a car decreases by 12.1% per year. Work out the number of full years until the car loses more than half its value."
         if let found = groups("\\b(?:\(fall)|reduce|decrease|fall|depreciate)[a-z]* (?:in value )?by (\(number)) ?% (?:each|every|per|a) year", in: text),
@@ -1407,13 +1411,16 @@ enum Worded {
             numbers.removeAll { $0 == "0" }
             guard numbers.count == 1, let start = value(numbers[0]), amount(start) ?? 0 > 0 else { return nil }
             // (The interest on its own is a different sum: the amount at the end take away the amount at the start.)
+            // (Nor is what it was before, or how much of it has gone, the amount at the end.)
+            guard !has(#"\bago\b|\bwas invested\b|\bdid (?:[a-z]+ )+invest\b|\boriginal|\binitial|\bat the (?:start|beginning)\b|\bwas (?:it|the [a-z ]+) worth\b|\bworth (?:£ ?)?[\d,.]+ (?:after|now|today)\b|\bnow worth\b|\bhow much (?:value )?(?:does|did|will|has) (?:it|the [a-z ]+?|he|she) (?:lose|lost)\b|\bhow much value\b"#, text) else { return nil }
             guard !has(#"\b(?:work out|calculate|find|how much) (?:the )?(?:total )?(?:amount of )?(?:compound )?interest\b|\binterest (?:[a-z]+ )?(?:will |would )?(?:have )?(?:earn|paid|pay|receive|gain|get)|\bin interest\b"#, text) else { return nil }
+            guard !NumberAsks.isBackwards(text), !NumberAsks.asksChange(text) else { return nil }
             let down = has("^(?:\(fall)|reduce|decrease|fall|depreciate)", found[1])
             let multiplier = down ? Expr.one - rate / hundred : Expr.one + rate / hundred
             guard let size = amount(multiplier), size > 0 else { return nil }
             let expr = start * .power(multiplier, .integer(time))
-            let lead = [Step("Find the multiplier for one year", "\(down ? "Going down" : "Going up") by \(found[2])% is multiplying by \(written(size)).", []),
-                        Step("Do it once for each year", "\(time) years is multiplying by \(written(size)) \(time) times: \(numbers[0]) × \(written(size))\(raisedDigits(time)).")]
+            let lead = [Step("Find the multiplier for one year", "\(down ? "Going down" : "Going up") by \(found[2])% is multiplying by \(written(size)).", []).hinted(nil, down ? "Take the \(found[2])% from 100%, then divide by 100 to write it as a decimal." : "Add the \(found[2])% to 100%, then divide by 100 to write it as a decimal."),
+                        Step("Do it once for each year", "\(time) years is multiplying by \(written(size)) \(time) times: \(numbers[0]) × \(written(size))\(raisedDigits(time)).").hinted("Multiply by it once for each year", "Use the number of years as the power.")]
             // Money is given to the penny, unless the question says how to round it.
             if let money, has("£ ?\(numbers[0])(?!\\d|\\.\\d)", money), let total = amount(expr),
                !has(#"\bto the nearest\b|decimal places?|significant figures?"#, text) || has(#"\bto the nearest (?:penny|pence|1p)\b"#, text) {
@@ -1467,57 +1474,13 @@ enum Worded {
         return nil
     }
 
-    // MARK: Shapes from their measurements
-
-    private static func shapes(_ text: String) -> Problem? {
-        let ask = #"(?:work out|calculate|find|circle|what is)"#
-        let length = #"(?:of )?(\d+(?:\.\d+)?) ?(?:mm|cm|m|km)?\b"#
-        // In terms of π if that's asked for, or if the answers to choose from are.
-        let exactly = wantsPi(text)
-        func answer(_ written: String, _ lead: [Step]) -> Problem? {
-            guard let expr = sum(written), expr.symbols.subtracting(["π"]).isEmpty else { return nil }
-            return made(expr, decimals: !exactly, lead)
-        }
-        // "the volume, in cm3, of a cylinder with radius 5 cm and height 8 cm"
-        if let found = groups("\(ask) the volume\\b[^.?]*?\\bcylinder (?:with|of|that has|which has|has) (?:a )?(radius|height) \(length),? and (?:a )?(radius|height) \(length)", in: text),
-           found[1].lowercased() != found[3].lowercased() {
-            let radius = found[1].lowercased() == "radius" ? found[2] : found[4], height = found[1].lowercased() == "radius" ? found[4] : found[2]
-            return answer("π*\(radius)^2*\(height)", [Step("Volume of a cylinder", "The area of the circle at its end, π × radius², times its height.", [MathLine(.symbol("π × \(radius)² × \(height)"))])])
-        }
-        // "the volume of a sphere with diameter 20 cm"
-        if let found = groups("\(ask) the (volume|surface area) of (?:a|the) sphere (?:with|of|that has|which has) (?:a )?(radius|diameter) \(length)", in: text), let size = Double(found[3]) {
-            let radius = written(found[2].lowercased() == "radius" ? size : size / 2)
-            let half = found[2].lowercased() == "radius" ? "" : "The radius is half the diameter: \(radius). "
-            if found[1].lowercased() == "volume" {
-                return answer("4/3*π*\(radius)^3", [Step("Volume of a sphere", half + "The volume is 4/3 × π × radius³.", [MathLine(.symbol("4/3 × π × \(radius)³"))])])
-            }
-            return answer("4*π*\(radius)^2", [Step("Surface area of a sphere", half + "The surface area is 4 × π × radius².", [MathLine(.symbol("4 × π × \(radius)²"))])])
-        }
-        // "the area of a circle with radius 6 cm"
-        if let found = groups("\(ask) the (area|circumference) of (?:a|the) circle (?:with|of|that has|which has) (?:a )?(radius|diameter) \(length)", in: text), let size = Double(found[3]) {
-            let radius = written(found[2].lowercased() == "radius" ? size : size / 2)
-            let half = found[2].lowercased() == "radius" ? "" : "The radius is half the diameter: \(radius). "
-            if found[1].lowercased() == "area" {
-                return answer("π*\(radius)^2", [Step("Area of a circle", half + "The area is π × radius².", [MathLine(.symbol("π × \(radius)²"))])])
-            }
-            return answer("2*π*\(radius)", [Step("Circumference of a circle", half + "The circumference is 2 × π × radius, which is π × diameter.", [MathLine(.symbol("2 × π × \(radius)"))])])
-        }
-        // "the volume of a cube with side length 4 cm"
-        if let found = groups("\(ask) the (volume|surface area) of (?:a|the) cube (?:with|of|that has|which has) (?:sides?|edges?|side length|edge length)(?: of length)? \(length)", in: text) {
-            return found[1].lowercased() == "volume"
-                ? answer("\(found[2])^3", [Step("Volume of a cube", "Side × side × side.", [MathLine(.symbol("\(found[2])³"))])])
-                : answer("6*\(found[2])^2", [Step("Surface area of a cube", "Six square faces, each side × side.", [MathLine(.symbol("6 × \(found[2])²"))])])
-        }
-        // "A cuboid measures 4 cm by 5 cm by 6 cm. Work out its volume."
-        if has("\(ask) (?:the|its) volume\\b", text), let found = groups(#"\bcuboid\b[^.?]*? (\d+(?:\.\d+)?) ?(?:mm|cm|m)? by (\d+(?:\.\d+)?) ?(?:mm|cm|m)? by (\d+(?:\.\d+)?) ?(?:mm|cm|m)?\b"#, in: text) {
-            return answer("\(found[1])*\(found[2])*\(found[3])", [Step("Volume of a cuboid", "Length × width × height.", [MathLine(.symbol("\(found[1]) × \(found[2]) × \(found[3])"))])])
-        }
-        return nil
-    }
-
     // MARK: Points and lines
 
     private static func points(_ text: String) -> Problem? {
+        // ("Find the gradient of the line. Add 5 to your answer": there's more to do with it.)
+        guard !has(#"\b(?:add|subtract|multiply|divide|square|double|halve|take)\b[^.]{0,40}\byour answer\b"#, text) else { return nil }
+        // ("Find the gradient of AB and find its length": what follows does one of the two.)
+        guard !has(#"\b(?:find|work out|calculate)\b[^.?\n]*\band (?:hence |then )?(?:find|work out|calculate)\b"#, text) else { return nil }
         let pair = #"\(\s?(\#(number)) ?, ?(\#(number))\s?\)"#
         /// A coordinate as a decimal where it ends (3.5), a fraction where it doesn't.
         func coordinate(_ value: Expr) -> String {
@@ -1539,7 +1502,7 @@ enum Worded {
                         [Step("Go halfway along and halfway up", "The midpoint's coordinates are the means of the two x's and of the two y's.", [MathLine(.symbol("x"), x, Simplify.run(x)), MathLine(.symbol("y"), y, Simplify.run(y))])])
         }
         // "A straight line has gradient 5 and passes through the point (3, 7)": its equation.
-        if has(#"equation of (?:the|this|a) (?:straight )?line"#, text), let slope = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d.]*x)"#, in: text),
+        if has(#"equation of (?:the|this|a) (?:straight )?line"#, text), let slope = groups(#"\bgradient (?:of |is |= ?)?(\#(number))(?![\d.]*x)(?! ?(?:more|less|greater|bigger|smaller|times|lower|higher)\b)"#, in: text),
            let through = groups("(?:passes|goes) through (?:the point )?(?:[A-Z] ?)?\(pair)", in: text), every(#"\bgradient\b"#, in: text).count == 1,
            let m = value(slope[1]), let a = value(through[1]), let b = value(through[2]) {
             let c = Simplify.run(b - m * a)
@@ -1635,7 +1598,9 @@ enum Worded {
         }
         // "Rearrange y = 3x - 2 to make x the subject."
         var formula: (equation: String, letter: String)?
-        if let found = groups(#"rearrange (?:the formula )?(.+?=.+?) to make ([a-z]) the subject"#, in: text) { formula = (found[1], found[2]) }
+        // (Not where it's only the way to something else, "Work out x when y = 21".)
+        if has(#"\bsubject\b.*\b(?:find|work out|calculate|use|hence|what is)\b"#, text) { formula = nil }
+        else if let found = groups(#"rearrange (?:the formula )?(.+?=.+?) to make ([a-z]) the subject"#, in: text) { formula = (found[1], found[2]) }
         else if let found = groups(#"make ([a-z]) the subject of (?:the formula )?(.+?=[^.]+?)(?:\.|$| circle| give| answer)"#, in: text) { formula = (found[2], found[1]) }
         // "Rearrange this formula to make t the subject. s = ½at²": the formula on the line after.
         // (Not when it's read ending in the letter itself: a power at the end of a line is what's lost in reading, and
@@ -1662,11 +1627,21 @@ enum Worded {
             // The same answer written the shortest way.
             let ways = root.isEmpty ? [answer, Simplify.run(Simplify.together(answer)), Simplify.run(Simplify.expand(answer))] : [answer]
             let tidy = ways.min { Format.text($0).count < Format.text($1).count } ?? answer
+            // The moves one at a time, ending at the answer as it's written here.
+            if let worked = Formulas.subject(formula.letter, of: Equation(left: left, right: right)), let last = worked.steps.last, last.lines.count == 1,
+               Format.text(worked.answer) == Format.text(tidy) || Simplify.expand(worked.answer - tidy).isZero {
+                var last = last
+                last.lines = [MathLine(.symbol(formula.letter), tidy)]
+                return told(formula.equation, [MathLine(.symbol(formula.letter), tidy)], worked.steps.dropLast() + [last])
+            }
             return told(formula.equation, [MathLine(.symbol(formula.letter), tidy)],
                         [Step("Get \(formula.letter)\(root.isEmpty ? "" : "²") on its own", "Undo what's done to \(formula.letter), one thing at a time, doing the same to both sides.", [MathLine(left, right)])] + root)
         }
         // "Write x² + 12x + 50 in the form (x + a)² + b" (as read, the three words may have run together: "intheform")
-        if let found = groups(#"(.+?)(?: can be written| is written| written)? ?in ?the ?for[mn]? ?([a-z] ?)?\(([a-z]) ?[-+] ?[a-z]\)\^?2? ?[-+] ?[a-z]"#, in: text),
+        // (Not where the square is only the way to something else: "Hence solve", "find the minimum value".)
+        // (Nor where what's asked is made from the letters: "Work out the value of ab".)
+        if !has(#"\bsolve\b|\b(?:minimum|maximum|least|greatest|smallest|largest|turning)\b|\bhence\b|\bvalue of [a-z](?:[a-z]\b| ?[-+*/^×÷])|\b(?:work out|find|calculate) [a-z](?:[a-z]\b| ?[-+*/^×÷] ?[a-z\d])"#, text),
+           let found = groups(#"(.+?)(?: can be written| is written| written)? ?in ?the ?for[mn]? ?([a-z] ?)?\(([a-z]) ?[-+] ?[a-z]\)\^?2? ?[-+] ?[a-z]"#, in: text),
            let quadratic = { () -> Polynomial? in
                // The quadratic is the end of what comes before: the most of it that is one.
                let words = found[1].split(separator: " ").map(String.init).suffix(14)
@@ -1684,6 +1659,7 @@ enum Worded {
             func signed(_ value: Expr, _ size: Double) -> String { size < 0 ? " − \(Format.text(Simplify.run(-value)))" : " + \(Format.text(value))" }
             let front = a.isOne ? "" : Format.text(a)
             let form = "\(front)(\(found[3])\(p == 0 ? "" : signed(inside, p)))²\(q == 0 ? "" : signed(outside, q))"
+            if let square = Formulas.square(expr) { return told(Format.text(expr), [MathLine(.symbol(form))], square.steps) }
             return told(Format.text(expr), [MathLine(.symbol(form))],
                         [Step("Halve the number in front of \(found[3])", a.isOne ? "Half of \(Format.text(b)) is \(Format.text(inside)): that goes in the bracket." : "Take \(Format.text(a)) out first. Then half of \(Format.text(Simplify.run(b / a))) is \(Format.text(inside)): that goes in the bracket."),
                          Step("Put the number right", "The bracket squared gives \(Format.text(Simplify.run(a * inside * inside))) on the end, and \(Format.text(c)) is wanted, so add \(Format.text(outside)).")])
@@ -1701,9 +1677,7 @@ enum Worded {
             guard let written, let expr = sum(raised(written)), expr.symbols == ["x"], let quadratic = Polynomial(expr, in: "x"), quadratic.degree == 2 else { return nil }
             let a = Expr.number(.exact(quadratic.coefficient(2))), b = Expr.number(.exact(quadratic.coefficient(1))), c = Expr.number(.exact(quadratic.coefficient(0)))
             let x = Simplify.run(-b / (.two * a)), y = Simplify.run(c - b * b / (.integer(4) * a))
-            return told("y = \(Format.text(expr))", [MathLine(.symbol("(\(Format.text(x)), \(Format.text(y)))"))],
-                        [Step("Find where the squared bracket is nought", "Written as a bracket squared plus a number, y is \(Format.text(a))(x − \(Format.text(x)))² + \(Format.text(y)). The bracket squared is never less than nought, and it is nought when x = \(Format.text(x))."),
-                         Step("Read off the point", "Then y = \(Format.text(y)).")])
+            return told("y = \(Format.text(expr))", [MathLine(.symbol("(\(Format.text(x)), \(Format.text(y)))"))], Formulas.turning(expr) ?? [])
         }
         // "Circle the two roots of (x - 5)(x + 3) = 0"
         if let found = groups(#"(?:circle|write down|find|work out) the (?:two )?(?:roots|solutions) of (.+?)= ?0(?!\d|\.\d)"#, in: text), let left = sum(raised(found[1])), left.symbols.count == 1 {
@@ -1713,7 +1687,7 @@ enum Worded {
         // (The list is the answer only where the list is what's asked: not the largest of
         // them, how many there are, or something worked out from them.)
         if has(#"\bintegers?\b|\bwhole numbers?\b"#, text), has(#"\b(?:list|write down|circle|work out|find)\b"#, text),
-           !has(#"\blargest\b|\bsmallest\b|\bgreatest\b|\bleast\b|\bbiggest\b|\bmaximum\b|\bminimum\b|\bsum of\b|\bproduct of\b|\btotal\b|\bhow many\b|\bprobability\b|\bmean\b|\bmedian\b|\bdifference\b|\bvalue of [a-z] ?[-+*/^]"#, text),
+           !has(#"\blargest\b|\bsmallest\b|\bgreatest\b|\bleast\b|\bbiggest\b|\bmaximum\b|\bminimum\b|\bsum of\b|\bproduct of\b|\btotal\b|\bhow many\b|\bnumber of\b|\bprobability\b|\bmean\b|\bmedian\b|\bdifference\b|\bvalues? of [a-z] ?[-+*/^²³]|\#(Inequalities.sorts)"#, text),
            let found = groups(#"(\#(number)) ?(<|≤) ?(\d*)([a-z]) ?(<|≤) ?(\#(number))(?!\d|\.\d| ?[<≤/])"#, in: text), every(#"[<≤>≥]"#, in: text).count == 2,
            // (⩽ is often read as <, which drops a number from the list. With one of the two read as ≤, the other is as printed.)
            found[2] == "≤" || found[5] == "≤",
@@ -1724,8 +1698,13 @@ enum Worded {
             if found[5] == "<", Double(last) == to { last -= 1 }
             guard first <= last, last - first < 15 else { return nil }
             let list = (first...last).map { written(Double($0)) }.joined(separator: ", ")
+            var steps: [Step] = []
+            if times > 1, let a = value(found[1]), let b = value(found[6]) {
+                func part(_ e: Expr) -> String { Format.text(Simplify.run(e * .fraction(1, Int(times)))) }
+                steps = [Step("Divide all three parts by \(found[3])", "That leaves \(found[4]) on its own in the middle.", [MathLine(.symbol("\(part(a)) \(found[2]) \(found[4]) \(found[5]) \(part(b))"))])]
+            }
             return told(found[0], [MathLine(.symbol(found[4]), .symbol(list))],
-                        [Step("Find where the whole numbers start and stop", "\(found[2] == "<" ? "<" : "≤") on the left \(found[2] == "<" ? "leaves its number out" : "takes its number in"), and \(found[5] == "<" ? "<" : "≤") on the right \(found[5] == "<" ? "leaves its number out" : "takes its number in").")])
+                        steps + [Step("\(steps.isEmpty ? "Find where the whole numbers start and stop" : "List the whole numbers")", "\(found[2] == "<" ? "<" : "≤") on the left \(found[2] == "<" ? "leaves its number out" : "takes its number in"), and \(found[5] == "<" ? "<" : "≤") on the right \(found[5] == "<" ? "leaves its number out" : "takes its number in").")])
         }
         return nil
     }
@@ -1743,7 +1722,7 @@ enum Worded {
         }
         let written = found[1].trimmingCharacters(in: CharacterSet(charactersIn: " ."))
         guard written.range(of: #"^[-\d.() ×x*÷/+^√]+$"#, options: .regularExpression) != nil, written.range(of: #"[×x*÷/+]| - "#, options: .regularExpression) != nil,
-              let regex = try? NSRegularExpression(pattern: #"(?<![\^\d.])\d+(?:\.\d+)?"#) else { return nil }
+              let regex = Patterns.expression(pattern: #"(?<![\^\d.])\d+(?:\.\d+)?"#) else { return nil }
         // A number with more figures than the rest that ends in 2 or 3 may be a square or a cube
         // whose power has dropped onto the line (6.75² read as 6.752): then it isn't known.
         let figures = regex.matches(in: written, range: NSRange(written.startIndex..., in: written)).compactMap { Range($0.range, in: written).map { String(written[$0]) } }
@@ -1802,7 +1781,8 @@ enum Worded {
         let text = question.money
         let howMany = #"(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten)"#
         let thing = #"([a-z]+(?: [a-z]+){0,3}?)"#
-        let size = #"(?:£(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?) ?(p|g|kg|grams|kilograms)\b)"#
+        // ("A pen costs 20p more than a pencil" isn't the price of a pen.)
+        let size = #"(?:£(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?) ?(p|g|kg|grams|kilograms)\b)(?!\.?\d| ?(?:p |pence )?(?:more|less|fewer|cheaper|dearer|extra|each|heavier|lighter|off)\b)"#
         let found = every("\\b\(howMany) \(thing)(?: and \(howMany) \(thing))? (?:costs?|have a total (?:mass|cost|weight) of|has a (?:mass|cost|weight) of|weighs?) \(size)", in: text)
         guard found.count == 2, !has(#"%|\boffer\b|\bdiscount\b|\bfree\b|\bextra\b|\bprofit\b|\bchange\b"#, text) else { return nil }
         /// "packets of mints" and "packet of mints" are the same thing; so are "hotdogs" and "hot dog".
@@ -1840,7 +1820,7 @@ enum Worded {
         func line(_ row: (parts: [String: Double], total: Double)) -> MathLine {
             MathLine(.symbol(names.compactMap { name in row.parts[name].map { "\(written($0)) × \(shown[name] ?? name)" } }.joined(separator: " + ")), .symbol(show(row.total)))
         }
-        let lead = [Step("Write what's known as two sums", "", [line(rows[0]), line(rows[1])]),
+        let lead = [Step("Write what's known as two sums", "How many there are times the \(isMoney ? "cost" : "mass") of one, added up, makes the total.", [line(rows[0]), line(rows[1])]),
                     Step("Find one, then the other", b == 0 || c == 0 || a == 0 || d == 0 ? "One of them gives the \(isMoney ? "cost" : "mass") of one thing straight away. Put that into the other." : "Multiply them up until both have the same number of one thing, and take one from the other: that leaves only the other thing.",
                          names.map { MathLine(.symbol("1 \(shown[$0] ?? $0)"), .symbol(show(values[$0]!))) })]
         let answers = wanted.map { MathLine(.symbol(wanted.count == 1 ? show(values[$0]!) : "\(shown[$0] ?? $0) \(show(values[$0]!))")) }
@@ -1852,7 +1832,8 @@ enum Worded {
     private static func shorts(_ text: String, _ question: Question) -> Problem? {
         let ask = #"(?:work out|find|calculate|write down|what is|circle)"#
         // "f(x) = x - 3, g(x) = 4x - 7. Work out the value of fg(6)"
-        if let asked = groups(#"(?:work out|find|calculate|evaluate|circle)(?: the value of)? ([fgh]{1,2})\((-?\d+(?:\.\d+)?)\)(?! ?[+×*/=^]| - |-| ?x ?[\d(])"#, in: text), var current = value(asked[2]) {
+        // (Not "f(3) as a percentage of f(7)", which asks for more than f(3).)
+        if let asked = groups(#"(?:work out|find|calculate|evaluate|circle)(?: the value of)? ([fgh]{1,2})\((-?\d+(?:\.\d+)?)\)(?! ?[+×*/=^]| - |-| ?x ?[\d(]|,? (?:as|plus|minus|times|divided|more|less|than|over|and (?:the|its|hence)) )"#, in: text), var current = value(asked[2]) {
             let written = every(#"\b([fgh])\(x\) ?= ?(.+?)(?= and [fgh]\(x\) ?=| [fgh]\(x\) ?=| work out| find| calculate| evaluate| circle| solve| show|\.(?: |$)|$)"#, in: text)
             var bodies: [String: Expr] = [:]
             for rule in written {
@@ -1878,7 +1859,7 @@ enum Worded {
             let real = size * times
             return made(plain(real * from.size / to.size), decimals: true,
                         [Step("Multiply by the scale", "Every \(onMap[0][2]) on the map is \(scale[1]) \(onMap[0][2]) for real.", [MathLine(.symbol("\(onMap[0][1]) × \(scale[1])"), .symbol("\(Worded.written(real)) \(onMap[0][2])"))]),
-                         Step("Change the units", "\(Worded.written(real)) \(onMap[0][2]) in \(wanted[1]).")])
+                         Step("Change the units", "\(Worded.written(real)) \(onMap[0][2]) in \(wanted[1]).").hinted("Change \(onMap[0][2]) to \(wanted[1])", NumberWords.unitWay(from: onMap[0][2], to: wanted[1]))])
         }
         // "P(lands on 6) = 0.38. The dice is rolled 150 times. How many times would you expect the dice not to land on 6?"
         if let chance = groups(#"\bP\(([a-z0-9 ]+)\) ?= ?(0?\.\d+)(?!\d|\.\d)"#, in: text), every(#"\bP\("#, in: text).count == 1, let times = groups(#"\b(?:rolled|thrown|spun|flipped|tossed|played) (\d+) times"#, in: text),
@@ -1913,17 +1894,6 @@ enum Worded {
                         [Step("Find the \(found[1]) numbers either side", "\(n) is between them, so its \(found[1]) root is between \(low) and \(low + 1).",
                               [MathLine(.symbol("\(low)\(isSquare ? "²" : "³")"), .integer(raise(low))), MathLine(.symbol("\(low + 1)\(isSquare ? "²" : "³")"), .integer(raise(low + 1)))])])
         }
-        // "A sector has radius 12 cm and angle 60°. Work out the length of the arc."
-        if let found = groups(#"\bsector (?:has|with|of) (?:a )?radius (?:of )?(\d+(?:\.\d+)?) ?(?:mm|cm|m)? and (?:an? )?(?:angle|centre angle|central angle) (?:of )?(\d+(?:\.\d+)?) ?°"#, in: text),
-           let asked = groups("\(ask) the (length of the arc|arc length|area of the sector|area)", in: text) {
-            let exactly = wantsPi(text)
-            let isArc = asked[1].lowercased().contains("arc")
-            guard let expr = sum(isArc ? "\(found[2])/360*2*π*\(found[1])" : "\(found[2])/360*π*\(found[1])^2") else { return nil }
-            return made(expr, decimals: !exactly,
-                        [Step("Find the fraction of the circle", "The angle is \(found[2])° out of 360°."),
-                         Step(isArc ? "Take that fraction of the circumference" : "Take that fraction of the circle's area", isArc ? "The circumference is 2 × π × radius." : "The area of the whole circle is π × radius².",
-                              [MathLine(.symbol(isArc ? "\(found[2])/360 × 2 × π × \(found[1])" : "\(found[2])/360 × π × \(found[1])²"))])])
-        }
         // "Each bottle costs 75p. Work out the greatest number of bottles that can be bought with £5"
         let price = #"(?:£(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?) ?p\b)"#
         if let each = groups(#"\b(?:each|one|a) ([a-z]+) costs \#(price)"#, in: question.money),
@@ -1944,7 +1914,8 @@ enum Worded {
             guard pairs.count == question.lists[0].count, Set(pairs.map(\.1)).count == pairs.count else { return nil }
             let sorted = pairs.sorted { up ? $0.1 < $1.1 : $0.1 > $1.1 }.map { $0.0.replacingOccurrences(of: "-", with: "−") }
             return told(question.lists[0].joined(separator: " "), [MathLine(.symbol(sorted.joined(separator: ", ")))],
-                        [Step("Compare them", pairs.contains { $0.1 < 0 } ? "Negative numbers are smaller the bigger they look: −7 is less than −5." : "Line up the decimal points and compare digit by digit from the left.")])
+                        [Step("Compare them", pairs.contains { $0.1 < 0 } ? "Negative numbers are smaller the bigger they look: −7 is less than −5." : "Line up the decimal points and compare digit by digit from the left.")
+                            .hinted("Compare them two at a time", pairs.contains { $0.1 < 0 } ? "The further a number is below 0, the smaller it is. Any number below 0 is smaller than any above it." : "Line up the decimal points and compare the digits from the left.")])
         }
         // "T = 5P - W. Work out the value of T when P = 4 and W = 2"
         if let asked = groups(#"(?:work out|find|calculate) the value of ([A-Za-z]) when ([A-Za-z]) ?= ?(- ?\d+(?:\.\d+)?|\#(number))(?: and ([A-Za-z]) ?= ?(- ?\d+(?:\.\d+)?|\#(number)))?(?!\d|\.\d)"#, in: text) {
@@ -1956,7 +1927,8 @@ enum Worded {
             let letters = Set(values.keys).union([asked[1]])
             // The one formula that joins exactly these letters.
             var formulas: [(left: Expr, right: Expr, text: String)] = []
-            for found in every(#"(?<![A-Za-z])([A-Za-z]) ?= ?([^=]+?)(?= [A-Za-z] ?=|\.(?: |$)|$| work out| find| calculate| when| where| and [A-Za-z] ?=)"#, in: text) {
+            // (A letter by itself before the =: 4T = 3n + 20 doesn't say what T is.)
+            for found in every(#"(?<![A-Za-z\d.)²³]|[-+−×÷*/] )([A-Za-z]) ?= ?([^=]+?)(?= [A-Za-z] ?=|\.(?: |$)|$| work out| find| calculate| when| where| and [A-Za-z] ?=)"#, in: text) {
                 guard let right = sum(raised(found[2])), !right.symbols.isEmpty, right.symbols.union([found[1]]) == letters, !right.symbols.contains(found[1]) else { continue }
                 if !formulas.contains(where: { $0.text == found[0] }) { formulas.append((.symbol(found[1]), right, found[0])) }
             }
@@ -1987,10 +1959,10 @@ enum Worded {
     private static func proportion(_ text: String, single: Bool) -> Problem? {
         let pattern = #"\b([A-Za-z]) ?is (directly |inversely )?proportional to (the square of |the cube of |the square root of |the cube root of )?([√∛]\(?)?([A-Za-z])\)?(?:\^?\(?(\d)\)?)?(?=$|[ ,;:]|\.(?: |$))"#
         // (What a relation ends on has to end cleanly: "x?" is an x whose power wasn't read, and the count below then stops it.)
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         // Every relation in the question has to be understood: one left out gives an answer in the wrong letter.
-        guard !matches.isEmpty, matches.count <= 3, every(#"\bproportional\b"#, in: text).count == matches.count else { return nil }
+        guard !matches.isEmpty, matches.count <= 3, every(#"\bproportional\b"#, in: text).count == matches.count, !Proportion.goesOn(text) else { return nil }
         // Values given once for all the relations, after the last of them: "Given that h = 10 and t = 144 when p = 6".
         var shared = Range(matches[matches.count - 1].range, in: text).map { String(text[$0.upperBound...]) } ?? ""
         if let asking = shared.range(of: #"\b(?:work out|find|calculate|write)\b"#, options: [.regularExpression, .caseInsensitive]) { shared = String(shared[..<asking.lowerBound]) }
@@ -2039,7 +2011,8 @@ enum Worded {
             relations.append(Relation(y: y, x: x, power: power, constant: constant, shown: shown))
             let inverse = amount(power) ?? 0 < 0
             lead.append(Step("Write \(y) in terms of \(x)", "\(y) is \(inverse ? "inversely " : "")proportional to \(Format.text(Simplify.run(.power(.symbol(x), inverse ? Simplify.run(-power) : power)))), so \(y) = k \(inverse ? "÷" : "×") \(Format.text(Simplify.run(.power(.symbol(x), inverse ? Simplify.run(-power) : power)))). Put in \(y) = \(Format.text(y0)) and \(x) = \(Format.text(x0)) to find k.",
-                             [MathLine(.symbol("k"), constant), MathLine(.symbol(y), shown)]))
+                             [MathLine(.symbol("k"), constant), MathLine(.symbol(y), shown)])
+                .hinted("Find k", "\(y) is \(inverse ? "inversely " : "")proportional to \(Format.text(Simplify.run(.power(.symbol(x), inverse ? Simplify.run(-power) : power)))), so \(y) = k \(inverse ? "÷" : "×") \(Format.text(Simplify.run(.power(.symbol(x), inverse ? Simplify.run(-power) : power)))). Put in the pair you're told, to find k."))
         }
         // What each letter stands for: "The mass of an ornament is m grams. The height of the ornament is h centimetres."
         var letters: [String: String] = [:]
@@ -2117,7 +2090,8 @@ enum Worded {
             }
         }
         guard let answer = known[asked[1]] else { return nil }
-        return made(answer, decimals: false, lead + [Step("Go from \(asked[2]) to \(asked[1])", "Start with \(asked[2]) = \(asked[3]) and use each formula in turn.", lines)])
+        return made(answer, decimals: false, lead + [relations.count == 1 ? Step("Use your formula", "Put \(asked[2]) = \(asked[3]) into it to find \(asked[1]).", lines)
+            : Step("Go from \(asked[2]) to \(asked[1])", "Start with \(asked[2]) = \(asked[3]) and use each formula in turn.", lines)])
     }
 
     // MARK: Picking the right one of the choices
@@ -2144,7 +2118,7 @@ enum Worded {
             let right = offered.filter { Double($0[1]) == size && abs((Double($0[2]) ?? -1) - multiplier) < 1e-12 }
             guard offered.count >= 2, right.count == 1 else { return nil }
             return told(asked[0], [MathLine(.symbol("\(right[0][1]) × \(right[0][2])"))],
-                        [Step("Find the multiplier", "\(up ? "Increasing" : "Decreasing") by \(asked[3])% is multiplying by 1 \(up ? "plus" : "take away") \(asked[3]) hundredths, which is \(written(multiplier)).")])
+                        [Step("Find the multiplier", "\(up ? "Increasing" : "Decreasing") by \(asked[3])% is multiplying by 1 \(up ? "plus" : "take away") \(asked[3]) hundredths, which is \(written(multiplier)).").hinted(nil, up ? "Add the \(asked[3])% to 100%, then divide by 100 to write it as a decimal." : "Take the \(asked[3])% from 100%, then divide by 100 to write it as a decimal.")])
         }
         // "Which of these is the equation of a straight line? y = 6x²  y = x − 6  y = x² + 6  y = 6/x"
         if let asked = groups(#"which of these is the equation of a (straight line|circle)\??(?: circle your answer\.?)?(.*)$"#, in: text) {
@@ -2309,14 +2283,14 @@ enum Worded {
         let pair = #"\(\s?(\#(number)) ?, ?(\#(number))\s?\)"#
         let ask = #"(?:work out|find|calculate|write down|what is|what are)"#
         // "3/5 of a number is 162. Work out the number."
-        if let found = groups(#"(\d+/\d+|\d+(?:\.\d+)? ?%) of (?:a|the|my|her|his) number is (\#(number))(?!\d|\.\d)"#, in: text), has("\(ask) the number\\b", text), let total = exact(found[2]) {
+        if let found = groups(#"(\d+/\d+|\d+(?:\.\d+)? ?%) of (?:a|the|my|her|his) number is (\#(number))(?!\d|\.\d| ?%| (?:more|less|fewer|greater|bigger|smaller|larger|higher|lower|times|of)\b)"#, in: text), has("\(ask) the number\\b", text), let total = exact(found[2]) {
             let isPercent = found[1].hasSuffix("%")
             guard let part = isPercent ? exact(String(found[1].dropLast()).trimmingCharacters(in: .whitespaces)).map({ $0 / .integer(100) }) : value(found[1]), amount(part) ?? 0 > 0 else { return nil }
             return made(total / part, decimals: false, [Step("Undo the \(isPercent ? "percentage" : "fraction")", "\(found[1]) of the number is \(found[2]), so the number is \(found[2]) divided by \(found[1]).")])
         }
         // "Write the number six million five thousand two hundred in standard form."
         if let found = groups(#"(?:write|express) (?:the number )?((?:[a-z]+[- ])+?[a-z]+) in (standard form|figures|digits)"#, in: text), let size = spoken(found[1]), size > 0 {
-            let lead = Step("Write it in figures", "", [MathLine(.symbol(found[1]), .integer(size))])
+            let lead = Step("Write it in figures", "A thousand has three noughts, and a million has six.", [MathLine(.symbol(found[1]), .integer(size))])
             return found[2].lowercased() == "standard form" ? told(found[1], [MathLine(.symbol(standard(Double(size))))], [lead, Step("Write it in standard form", standardWords)]) : made(.integer(size), decimals: false, [lead])
         }
         // "£500 into an account that pays compound interest. At least £560 after 3 years. Work out to 1 decimal place the minimum annual interest rate."
@@ -2417,8 +2391,8 @@ enum Worded {
             guard counted.count == 2, powers[0] != powers[1], let a = counted.first(where: { $0.value == powers[0] })?.key, let b = counted.first(where: { $0.value == powers[1] })?.key, a != b else { return nil }
             let wanted = [Int(asked[1]) ?? 1, Int(asked[2]) ?? 1]
             return made(.power(.integer(a), .integer(wanted[0])) * .power(.integer(b), .integer(wanted[1])), decimals: false,
-                        [Step("Write \(size) as a product of primes", "", [MathLine(.integer(size), .symbol("\(a)\(raisedDigits(powers[0])) × \(b)\(raisedDigits(powers[1]))"))]),
-                         Step("Match the powers", "So \(letters[1]) = \(a) and \(letters[2]) = \(b).")])
+                        [Step("Write \(size) as a product of primes", "Divide by the smallest prime that goes in, again and again, until you get to 1.", [MathLine(.integer(size), .symbol("\(a)\(raisedDigits(powers[0])) × \(b)\(raisedDigits(powers[1]))"))]),
+                         Step("Match the powers", "So \(letters[1]) = \(a) and \(letters[2]) = \(b).").hinted(nil, "Pair each letter with the prime that has the same power.")])
         }
         // "He takes 8 minutes to type a report of 416 words. How long does it take him to type an essay of 1534 words?" (at a constant rate)
         if has(#"\bconstant\b|\bsame rate\b|\bsteady\b"#, text), let known = groups(#"\btakes (\d+(?:\.\d+)?) (seconds|minutes|hours) to [a-z ]+? of (\d+(?:\.\d+)?) ([a-z]+)\b"#, in: text),
@@ -2563,7 +2537,7 @@ enum Worded {
         }
         // "A ball falls d metres in t seconds. d is directly proportional to the square of t. The ball drops 45 metres in the first
         // 3 seconds. How far does the ball drop in the next 7 seconds?"
-        if every(#"\bproportional\b"#, in: text).count == 1,
+        if every(#"\bproportional\b"#, in: text).count == 1, !Proportion.goesOn(text),
            let relation = groups(#"(?<![A-Za-z])(?-i:([a-z])) is directly proportional to (the square of |the cube of )?(?-i:([a-z]))(?:\^?([23]))?(?=$|[ ,;:]|\.(?: |$))"#, in: text), relation[1] != relation[3],
            relation[2].isEmpty || relation[4].isEmpty,
            let named = groups("\\b[a-z]+s (?-i:\(relation[1])) (metres|centimetres|kilometres|miles|m|cm|km) in (?-i:\(relation[3])) (seconds|minutes|hours)\\b", in: text),
@@ -2579,7 +2553,8 @@ enum Worded {
             let raisedX = Format.text(Simplify.run(.power(.symbol(x), power)))
             return made(total - far, decimals: false,
                         [Step("Write \(y) in terms of \(x)", "\(y) is proportional to \(raisedX), so \(y) = k × \(raisedX). Put in \(y) = \(first[1]) and \(x) = \(first[2]) to find k.",
-                              [MathLine(.symbol("k"), constant), MathLine(.symbol(y), Simplify.run(constant * .power(.symbol(x), power)))]),
+                              [MathLine(.symbol("k"), constant), MathLine(.symbol(y), Simplify.run(constant * .power(.symbol(x), power)))])
+                            .hinted("Find k", "\(y) is proportional to \(raisedX), so \(y) = k × \(raisedX). Put in the pair you're told, to find k."),
                          Step("Find \(y) at the end of the next \(next[1]) \(named[2])", "That is \(first[2]) + \(next[1]) = \(Format.text(end)) \(named[2]) from the start.", [MathLine(.symbol(y), total)]),
                          Step("Take away the first \(first[1]) \(named[1])", "")])
         }
@@ -2690,7 +2665,7 @@ enum Worded {
 
     private static func breadth(_ text: String, _ question: Question) -> Problem? {
         // "y is directly proportional to the square of x. Find the percentage decrease in y when x is decreased by 30%."
-        if every(#"\bproportional\b"#, in: text).count == 1,
+        if every(#"\bproportional\b"#, in: text).count == 1, !Proportion.goesOn(text),
            let relation = groups(#"(?<![A-Za-z])(?-i:([A-Za-z])) ?is (directly |inversely )?proportional to (the square of |the cube of |the square root of |the cube root of )?(?-i:([A-Za-z]))(?:\^?([23]))?(?=$|[ ,;:]|\.(?: |$))"#, in: text),
            relation[1] != relation[4], relation[3].isEmpty || relation[5].isEmpty,
            let asked = groups("(?:find|work out|calculate|write down) the percentage (increase|decrease|change) in (?-i:\(relation[1])) when (?-i:\(relation[4])) is (increased|decreased|reduced) by (\\d+(?:\\.\\d+)?) ?%", in: text),
@@ -2709,7 +2684,7 @@ enum Worded {
             let change = ((factor - 1) * 100 * 1e8).rounded() / 1e8
             guard change != 0, asked[1].lowercased() == "change" || (asked[1].lowercased() == "increase") == (change > 0) else { return nil }
             let y = relation[1], x = relation[4]
-            let lead = [Step("See what \(x) is multiplied by", "\(asked[2].capitalized) by \(asked[3])% is multiplying by \(written(across)).", []),
+            let lead = [Step("See what \(x) is multiplied by", "\(asked[2].capitalized) by \(asked[3])% is multiplying by \(written(across)).", []).hinted(nil, across > 1 ? "Add the \(asked[3])% to 100%, then divide by 100 to write it as a decimal." : "Take the \(asked[3])% from 100%, then divide by 100 to write it as a decimal."),
                         Step("Do the same to \(y) as the proportion says", "\(y) goes with \(x) to the power \(written((power * 1e6).rounded() / 1e6)), so \(y) is multiplied by \(written(across)) to that power.",
                              [MathLine(.symbol("multiplier for \(y)"), plain((factor * 1e8).rounded() / 1e8))]),
                         Step("Write the change as a percentage", change < 0 ? "Less than 1 is a decrease: 1 take away the multiplier, as a percentage." : "More than 1 is an increase: the multiplier take away 1, as a percentage.")]
@@ -3221,7 +3196,8 @@ enum Worded {
             return problem
         }
         // "Work out the value of fg(6)"
-        if let asked = groups(#"(?:work out|find|calculate|evaluate|circle)(?: the value of)? ([fgh]{1,2})\((-?\d+(?:\.\d+)?)\)(?! ?[+×*/=^]| - |-| ?x ?[\d(])"#, in: text), let start = value(asked[2]) {
+        // (Not "f(3) as a percentage of f(7)", which asks for more than f(3).)
+        if let asked = groups(#"(?:work out|find|calculate|evaluate|circle)(?: the value of)? ([fgh]{1,2})\((-?\d+(?:\.\d+)?)\)(?! ?[+×*/=^]| - |-| ?x ?[\d(]|,? (?:as|plus|minus|times|divided|more|less|than|over|and (?:the|its|hence)) )"#, in: text), let start = value(asked[2]) {
             var current = start
             var lines: [MathLine] = []
             for name in asked[1].lowercased().reversed() {
@@ -3273,6 +3249,8 @@ enum Worded {
 
     /// "2 people … take 6 hours … how long will it take 3 people": more people, less time.
     private static func share(_ text: String) -> Problem? {
+        // (Two walk to town in the time that one does.)
+        guard !has(#"\bto (?:walk|run|jog|drive|travel|swim|fly|get|go|climb|cycle|ride|watch|sing|play|listen|dry)\b"#, text) else { return nil }
         // "15 workers can complete a job in 8 days. How many more workers are needed to complete the job in 6 days?"
         let who = #"(?:people|workers|men|women|builders|painters|machines|pumps|taps)"#
         if let first = groups(#"\b(\d+) \#(who) (?:can |will |could )?(?:complete|do|build|finish|paint|dig|make)[a-z ]*? in (\d+(?:\.\d+)?) (hours?|days?|minutes?|weeks?)"#, in: text),
@@ -3301,10 +3279,16 @@ enum Worded {
     /// "A car travels 3.5 miles in 5 minutes. Work out the average speed in miles per hour."
     private static func rate(_ text: String) -> Problem? {
         let journey = #"(\d+(?:\.\d+)?) ?(miles|km|kilometres|metres|m) in (\d+(?:\.\d+)?) ?(hours?|minutes?|seconds?)"#
-        // One journey at one speed: not one in stages.
-        guard has(#"average speed|speed of"#, text), every(journey, in: text).count == 1, let found = groups(journey, in: text),
+        // One journey at one speed: not one in stages. "In 2 hours 30 minutes" has more to its time than the hours.
+        guard has(#"average speed|speed of"#, text), !has(journey + #" ?,? ?(?:and )?(?:a |\d)"#, text), every(journey, in: text).count == 1, let found = groups(journey, in: text),
               !has(#"\bfirst\b|\brest\b|\bthen\b|\bstage\b|\breturn\b|\bstops?\b|\bwhole\b|\bremaining\b|\bnext\b|\bboth\b|\beach\b"#, text),
               let distance = value(found[1]), var time = value(found[3]), amount(time) ?? 0 > 0 else { return nil }
+        // Another number, "5 laps of a track of radius 50 m in 4 minutes", isn't one to pass over, save the rounding, the marks, what the
+        // petrol costs and the speed on some other road.
+        let others = text.replacingOccurrences(of: found[0], with: " ").replacingOccurrences(of: #"£\d+(?:\.\d+)?|\b\d+(?:\.\d+)?(?:p\b| ?(?:km/h|mph|m/s|miles per hour)(?! for\b))"#, with: " ", options: [.regularExpression, .caseInsensitive]).replacingOccurrences(of: #"\[[^\]]*\]|\(\d+(?: marks?)?\)|\bto \d+ (?:significant figures?|s\.? ?f\.?|decimal places?|d\.? ?p\.?)|^\W*\d+ ?[.)]? "#, with: " ", options: [.regularExpression, .caseInsensitive])
+        guard !others.contains(where: \.isNumber), !has(#"\b(?:two|three|four|five|six|seven|eight|nine|ten) (?:laps|times|lengths|circuits|trips)\b|\bradius\b|\bdiameter\b|\bwidth\b"#, others),
+              // A speed compared with another ("2 km/h more than Jo's", "over the speed limit") is one step on from this.
+              !has(#"\b(?:more|less|slower|faster|quicker|over|under|limit|than|back|difference|increases?|decreases?|reduced|twice|double|half)\b"#, others) else { return nil }
         var words = "\(found[1]) \(found[2]) in \(found[3]) \(found[4])."
         // "in miles per hour": the time in hours.
         if let asked = groups(#"\b(?:in|as) (miles|km|kilometres|metres|m) per (hour|minute|second)\b|\b(mph|km/h|m/s)\b"#, in: text) {
@@ -3357,9 +3341,8 @@ enum Worded {
             guard size < 1e15 else { return nil }
             func product(_ map: [Int: Int]) -> String { map.isEmpty ? "1" : map.keys.sorted().map { "\($0)\(map[$0]! == 1 ? "" : raisedDigits(map[$0]!))" }.joined(separator: " × ") }
             return made(plain(size), decimals: false,
-                        [Step("Line up the primes", "", [MathLine(.symbol(asked[2]), .symbol(product(a))), MathLine(.symbol(asked[3]), .symbol(product(b)))]),
-                         Step(wantsFactor ? "Take each prime the fewest times it appears in both" : "Take each prime the most times it appears in either",
-                              wantsFactor ? "A prime that is missing from one of them is left out." : "", [MathLine(.symbol(wantsFactor ? "HCF" : "LCM"), .symbol(product(result)))])])
+                        [Step(wantsFactor ? "Take each prime the fewest times it appears in both" : "Take each prime the most times it appears in either",
+                              wantsFactor ? "A prime that is missing from one of them is left out." : "Every prime that's in either of them is needed, with its bigger power.", [MathLine(.symbol(wantsFactor ? "HCF" : "LCM"), .symbol(product(result)))])])
         }
         if let problem = fromPrimes() { return problem }
         guard let found = groups(#"(highest common factor|lowest common multiple|least common multiple|\bHCF\b|\bLCM\b)[^\d]{0,12}(\d+)(?:,| and) (\d+)(?:(?:,| and) (\d+))?(?!\d|\.\d| ?[×÷*/+^]| - \d| ?x ?[\d(])"#, in: text) else { return nil }
@@ -3378,39 +3361,20 @@ enum Worded {
         let lines = numbers.map { MathLine(.symbol("\($0) = \(primes($0))")) }
         if wantsFactor {
             return made(.integer(numbers.dropFirst().reduce(numbers[0], gcd)), decimals: false,
-                        [Step("Write each as a product of primes", "The highest common factor is made of the primes they all share.", lines)])
+                        [Step("Write each as a product of primes", "The highest common factor is made of the primes they all share.", lines)
+                            .hinted(nil, "Divide each by the smallest prime that goes in until you get to 1. Then multiply the primes they all share.")])
         }
         let multiple = numbers.dropFirst().reduce(numbers[0]) { $0 / gcd($0, $1) * $1 }
-        return made(.integer(multiple), decimals: false, [Step("Write each as a product of primes", "The lowest common multiple has each prime as many times as the number that has it most.", lines)])
+        return made(.integer(multiple), decimals: false, [Step("Write each as a product of primes", "The lowest common multiple has each prime as many times as the number that has it most.", lines)
+                        .hinted(nil, "Divide each by the smallest prime that goes in until you get to 1. Take each prime as often as the number that has it most.")])
     }
 
-    // MARK: Rounding
-
-    /// "Round 3.4567 to 2 decimal places", "to 3 significant figures", "to the nearest 10"
-    private static func rounding(_ text: String) -> Problem? {
-        guard let found = groups("(?:round|write|give) (\(number)) (?:correct )?to (?:the nearest (whole number|integer|ten|hundred|thousand|\\d+)|(\\d+) (decimal places?|d\\.?p\\.?|significant figures?|s\\.?f\\.?))", in: text),
-              let size = value(found[1]).flatMap(amount) else { return nil }
-        var rounded = size
-        var how = ""
-        if !found[2].isEmpty {
-            let names = ["whole number": 1.0, "integer": 1, "ten": 10, "hundred": 100, "thousand": 1000]
-            guard let unit = names[found[2].lowercased()] ?? Double(found[2]), unit > 0 else { return nil }
-            rounded = (size / unit).rounded(.toNearestOrAwayFromZero) * unit
-            how = "Look at the digit after the place you're rounding to: 5 or more rounds up."
-        } else if let places = Int(found[3]), places >= 0, places <= 8 {
-            if found[4].lowercased().hasPrefix("d") {
-                let scale = pow(10, Double(places))
-                rounded = (size * scale).rounded(.toNearestOrAwayFromZero) / scale
-                how = "Keep \(places) digit\(places == 1 ? "" : "s") after the point. The next digit decides: 5 or more rounds up."
-            } else {
-                guard size != 0, places >= 1 else { return nil }
-                let scale = pow(10, Double(places) - 1 - floor(log10(abs(size))))
-                rounded = (size * scale).rounded(.toNearestOrAwayFromZero) / scale
-                how = "Count \(places) digit\(places == 1 ? "" : "s") from the first that isn't a nought. The next digit decides: 5 or more rounds up."
-            }
-        }
-        guard !how.isEmpty else { return nil }
-        return made(whole(rounded), decimals: true, [Step("Round it", how)])
+    /// 3/5 of 40, said as what's done to the 40.
+    private static func share(_ fraction: String, of whole: String) -> Step {
+        let ends = fraction.split(separator: "/").map(String.init)
+        guard ends.count == 2 else { return Step("Divide by the bottom, then multiply by the top") }
+        return Step(ends[0] == "1" ? "Divide \(whole) by \(ends[1])" : "Divide \(whole) by \(ends[1]), then multiply by \(ends[0])",
+                    "The bottom of the fraction says how many equal parts to make, and the top says how many of them you want.")
     }
 
     // MARK: Sums in words
@@ -3423,20 +3387,22 @@ enum Worded {
         }
         let hundred = Expr.power(.integer(100), .minusOne)
         let said = "(?:\\bis|\\bwork out|\\bfind|\\bwrite down|\\bcalculate|\\bwhat is) "
-        if asks(text), let (a, b, found) = two("\(said)(\(number)) (?:less|fewer|smaller|lower) than (\(number))(?! ?(?:times|%|[a-z(]))") {
-            return made(.add([b, .multiply([.minusOne, a])]), decimals: true, [Step("Write it as a sum", "\(found[1]) less than \(found[2]) means start at \(found[2]) and take \(found[1]) away.")])
+        if asks(text), let (a, b, found) = two("\(said)(\(number)) (?:less|fewer|smaller|lower) than (\(number))(?!\\.?\\d|[-−–]\\d| ?[-−–] | ?(?:times|%|[a-z(+×÷*/^²³⁴√]))") {
+            return made(.add([b, .multiply([.minusOne, a])]), decimals: true, [Step("Start at \(found[2]) and take \(found[1]) away", "“Less than \(found[2])” means \(found[2]) is where you start.")])
         }
-        if asks(text), let (a, b, found) = two("\(said)(\(number)) (?:more|greater|bigger|higher) than (\(number))(?! ?(?:times|%|[a-z(]))") {
-            return made(.add([b, a]), decimals: true, [Step("Write it as a sum", "\(found[1]) more than \(found[2]) means start at \(found[2]) and add \(found[1]).")])
+        if asks(text), let (a, b, found) = two("\(said)(\(number)) (?:more|greater|bigger|higher) than (\(number))(?!\\.?\\d|[-−–]\\d| ?[-−–] | ?(?:times|%|[a-z(+×÷*/^²³⁴√]))") {
+            return made(.add([b, a]), decimals: true, [Step("Start at \(found[2]) and add \(found[1])", "“More than \(found[2])” means \(found[2]) is where you start.")])
         }
         // The sum is all there is: nothing in front of its numbers or after them that belongs to a longer sum
         // ("30% of 60 + 25% of 80", "3 × 5 as a percentage of 60").
-        let before = #"(?<![×÷*/+^=] )(?<![×÷*/+^=\d.])(?<!- )(?<!\d x )"#, after = #"(?!\d|\.\d| ?[×÷*/+^]| - \d| ?x ?[\d(√])"#
+        let before = #"(?<![×÷*/+^=] )(?<![×÷*/+^=\d.])(?<!- )(?<!\d x )"#, after = #"(?!\d|\.\d| \d+/\d| ?[×÷*/+^]| - \d| ?x ?[\d(√]| (?:plus|minus|times|add|take away|multiplied|divided|squared|cubed)\b)"#
+        // ("Increase 80 by 25% and then decrease the answer by 10%", "Find 15% of 60. Add 12 to your answer": the first step alone isn't the answer.)
+        guard !has(#"\bthen\b|\b(?:add|subtract|take|multiply|divide|increase|decrease|reduce)\b[^.]*\b(?:your|the|this|that) (?:answer|result|number)\b|\bdifference\b"#, text) else { return nil }
         if let (a, b, _) = two("(?:increase|raise) \(before)(\(number)) by (\(number)) ?%\(after)") {
-            return made(.multiply([a, .add([.one, .multiply([b, hundred])])]), decimals: true, [Step("Find the multiplier", "Increasing by a percentage is multiplying by 1 plus that many hundredths.")])
+            return made(.multiply([a, .add([.one, .multiply([b, hundred])])]), decimals: true, [Step("Find the multiplier", "Increasing by a percentage is multiplying by 1 plus that many hundredths.").hinted(nil, "Add the percentage to 100%, then divide by 100 to write it as a decimal.")])
         }
         if let (a, b, _) = two("(?:decrease|reduce|lower) \(before)(\(number)) by (\(number)) ?%\(after)") {
-            return made(.multiply([a, .add([.one, .multiply([.minusOne, b, hundred])])]), decimals: true, [Step("Find the multiplier", "Decreasing by a percentage is multiplying by 1 take away that many hundredths.")])
+            return made(.multiply([a, .add([.one, .multiply([.minusOne, b, hundred])])]), decimals: true, [Step("Find the multiplier", "Decreasing by a percentage is multiplying by 1 take away that many hundredths.").hinted(nil, "Take the percentage from 100%, then divide by 100 to write it as a decimal.")])
         }
         // (Asked for outright: the words that ask come straight before the sum, so a story that only mentions "20% of 50" isn't answered with it.)
         let direct = #"(?:\b(?:work out|find|calculate|what is|what's|write down|write|express|circle|give)(?: the value of| the answer to)?:? )"#
@@ -3444,10 +3410,10 @@ enum Worded {
             return made(.multiply([a, .power(b, .minusOne), .integer(100)]), decimals: true, [Step("Write it as a fraction, then a percentage", "Divide the first by the second, and multiply by 100.")])
         }
         if every(#"\d ?% of\b"#, in: text).count == 1, let (a, b, found) = two("\(direct)\(before)(\(number)) ?% of (\(number))\(after)") {
-            return made(.multiply([.multiply([a, hundred]), b]), decimals: true, [Step("Write it as a sum", "\(found[1])% is \(found[1]) hundredths, and \"of\" means multiply.")])
+            return made(.multiply([.multiply([a, hundred]), b]), decimals: true, [Step("Find 1%, then \(found[1])%", "Divide \(found[2]) by 100 for 1%, then multiply by \(found[1]).")])
         }
-        if every(#"\d/\d+ of\b"#, in: text).count == 1, let (a, b, _) = two("\(direct)\(before)(\\d+/\\d+) of (-?\\d+(?:\\.\\d+)?)\(after)") {
-            return made(.multiply([a, b]), decimals: false, [Step("Write it as a sum", "\"Of\" means multiply: divide by the bottom of the fraction and multiply by the top.")])
+        if every(#"\d/\d+ of\b"#, in: text).count == 1, let (a, b, found) = two("\(direct)\(before)(\\d+/\\d+) of (-?\\d+(?:\\.\\d+)?)\(after)") {
+            return made(.multiply([a, b]), decimals: false, found[2].allSatisfy(\.isNumber) ? [] : [Self.share(found[1], of: found[2])])
         }
         return nil
     }

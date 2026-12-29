@@ -1648,7 +1648,7 @@ enum DiagramReader {
     /// "9.7 m", "35km", "x cm": a length, and what it's measured in.
     private static func length(_ text: String) -> (amount: CircleDiagram.Amount, unit: String)? {
         let tidy = text.replacingOccurrences(of: " ", with: "").lowercased()
-        guard let regex = try? NSRegularExpression(pattern: #"^(?:(\d+(?:\.\d+)?)(mm|cm|km|m|miles?|in|ft|yd)|([a-z])(mm|cm|km))\.?$"#),
+        guard let regex = Patterns.expression(pattern: #"^(?:(\d+(?:\.\d+)?)(mm|cm|km|m|miles?|in|ft|yd)|([a-z])(mm|cm|km))\.?$"#),
               let match = regex.firstMatch(in: tidy, range: NSRange(tidy.startIndex..., in: tidy)) else { return nil }
         func part(_ index: Int) -> String? { Range(match.range(at: index), in: tidy).map { String(tidy[$0]) } }
         if let number = part(1).flatMap(Double.init), number > 0, let unit = part(2) { return (.number(number), unit == "mile" ? "miles" : unit) }
@@ -1660,7 +1660,7 @@ enum DiagramReader {
     private static func expression(_ text: String) -> CircleDiagram.Amount? {
         let tidy = text.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "−", with: "-").replacingOccurrences(of: "–", with: "-")
             .trimmingCharacters(in: CharacterSet(charactersIn: "()°"))
-        guard let regex = try? NSRegularExpression(pattern: #"^(\d+(?:\.\d+)?)?([a-zθαβ])(?:([+-])(\d+(?:\.\d+)?))?$"#),
+        guard let regex = Patterns.expression(pattern: #"^(\d+(?:\.\d+)?)?([a-zθαβ])(?:([+-])(\d+(?:\.\d+)?))?$"#),
               let match = regex.firstMatch(in: tidy, range: NSRange(tidy.startIndex..., in: tidy)) else { return nil }
         func part(_ index: Int) -> String? { Range(match.range(at: index), in: tidy).map { String(tidy[$0]) } }
         guard let letter = part(2) else { return nil }
@@ -2055,7 +2055,7 @@ enum DiagramReader {
         for corner in rightAngles { diagram.corners[corner].angle = .number(90) }
         var sideCost = [Double](repeating: .infinity, count: 3), angleCost = [Double](repeating: .infinity, count: 3), nameCost = [Double](repeating: .infinity, count: 3)
         // A number with a unit after it (text recognition often gets only part of the unit), or a letter.
-        guard let pattern = try? NSRegularExpression(pattern: #"^(?:(\d+(?:\.\d+)?)\s*([a-zA-Z]{0,3})|([a-zA-Zθαβ])\s*(cm|mm|km|m|in|ft)?)$"#) else { return nil }
+        guard let pattern = Patterns.expression(pattern: #"^(?:(\d+(?:\.\d+)?)\s*([a-zA-Z]{0,3})|([a-zA-Zθαβ])\s*(cm|mm|km|m|in|ft)?)$"#) else { return nil }
         for label in labels where !label.text.isEmpty && tall(label) >= usual * 0.6 {
             // Only what a length or an angle is written with: text recognition adds accents
             // and odd letters to a unit now and then.
@@ -2604,7 +2604,10 @@ enum DiagramReader {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
-        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil, let results = request.results else { return image }
+        guard (try? TextRecogniser.insisting { older -> Void in
+            request.revision = older ? VNRecognizeTextRequestRevision2 : VNRecognizeTextRequest.currentRevision
+            try VNImageRequestHandler(cgImage: image).perform([request])
+        }) != nil, let results = request.results else { return image }
         for observation in results {
             guard let text = observation.topCandidates(1).first?.string else { continue }
             // Normalised, from the bottom.

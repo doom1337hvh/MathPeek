@@ -36,7 +36,7 @@ enum DiagramWords {
             return (turn <= .pi) != reflex ? (v, towards(a), towards(b)) : (v, towards(b), towards(a))
         }
         func matches(_ pattern: String) -> [[String]] {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            guard let regex = Patterns.expression(pattern: pattern) else { return [] }
             return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
             }
@@ -209,7 +209,7 @@ enum DiagramWords {
     static func wanted(_ words: String, among solutions: [Solution]) -> [Solution] {
         let lower = words.lowercased()
         func found(_ pattern: String) -> [String]? {
-            guard let regex = try? NSRegularExpression(pattern: pattern), let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) else { return nil }
+            guard let regex = Patterns.expression(pattern: pattern), let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) else { return nil }
             return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: lower).map { String(lower[$0]) } ?? "" }
         }
         func cased(_ pattern: String) -> Bool { words.range(of: pattern, options: .regularExpression) != nil }
@@ -241,7 +241,7 @@ enum DiagramWords {
         // "Work out the size of angle CDE", "Calculate the length of QS": the angle or length
         // named. One the working never reached isn't answered by the ones it did.
         func named(_ pattern: String) -> String? {
-            guard let regex = try? NSRegularExpression(pattern: pattern), let match = regex.firstMatch(in: words, range: NSRange(words.startIndex..., in: words)),
+            guard let regex = Patterns.expression(pattern: pattern), let match = regex.firstMatch(in: words, range: NSRange(words.startIndex..., in: words)),
                   let range = Range(match.range(at: 1), in: words) else { return nil }
             return String(words[range])
         }
@@ -273,7 +273,7 @@ enum DiagramWords {
         let alike: [Character: Character] = ["А": "A", "В": "B", "С": "C", "Е": "E", "Н": "H", "К": "K", "М": "M", "О": "O", "Р": "P", "Т": "T", "Х": "X", "У": "Y"]
         let text = String(words.replacingOccurrences(of: "∠", with: "angle ").replacingOccurrences(of: "\n", with: " ").map { alike[$0] ?? $0 })
         func matches(_ pattern: String) -> [[String]] {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            guard let regex = Patterns.expression(pattern: pattern) else { return [] }
             return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
             }

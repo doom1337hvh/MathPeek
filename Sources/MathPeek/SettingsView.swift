@@ -70,13 +70,17 @@ struct MainSettings: View {
         }
 
         Section("Answer") {
+            Toggle(isOn: $prefs.showsSteps) {
+                Text("Show the steps first")
+                Text("For a question with a method. A plain sum still gets its answer straight away.")
+            }
             Picker(selection: $prefs.answerSeconds) {
                 ForEach(Preferences.answerSecondsChoices, id: \.self) { seconds in
                     Text("\(Int(seconds)) seconds").tag(seconds)
                 }
             } label: {
                 Text("Keep it on screen for")
-                Text("It stays while the pointer is on it. Click it for the working, step by step; press ⌘C while it shows to copy the answer.")
+                Text("Counted from when you scroll or change app. A click elsewhere or Esc closes it, and dragging it keeps it there. Click it for the working; ⌘C copies the answer.")
             }
             LabeledContent {
                 HStack(spacing: 10) {

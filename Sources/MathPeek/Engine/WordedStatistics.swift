@@ -93,13 +93,13 @@ enum WordedStatistics {
     }
 
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     private static func every(_ pattern: String, in text: String) -> [[String]] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = Patterns.expression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
             (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
         }
@@ -332,7 +332,8 @@ enum WordedStatistics {
                         Step("Share out", "The estimate of the mean is the first total divided by the second.")]
             answer = rounding(made(divided(plain(sum), by: plain(total)), decimals: true, lead), sum / total, text)
         } else if has(#"\bmodal (?:class|group)\b"#, text) {
-            guard let most = sizes.max(), sizes.filter({ $0 == most }).count == 1, let row = rows.first(where: { $0.frequency == most }) else { return nil }
+            // (With classes of different widths the tallest bar isn't the biggest frequency, so there's no saying which is meant.)
+            guard let most = sizes.max(), sizes.filter({ $0 == most }).count == 1, let row = rows.first(where: { $0.frequency == most }), Set(rows.compactMap { row in row.high.map { (($0 - row.low) * 1000).rounded() } }).count <= 1 else { return nil }
             answer = told("modal class", name(row), [Step("Find the biggest frequency", "The modal class is the one with the most in it: \(written(most)).")])
         } else if let asked = groups(#"\b(?:class|group|interval)\b[a-z ]{0,25}\b(?:contains?|containing|has)\b[a-z ]{0,10}\b(median|lower quartile|upper quartile)\b|\b(median) (?:class|group)\b|\bin which (?:class|group)(?: interval)? is the (median|lower quartile|upper quartile)\b"#, in: text) {
             // Where the median (or a quartile) falls: n/2 and (n + 1)/2 (n/4 and (n + 1)/4, …) have to be in the same class.
@@ -568,7 +569,8 @@ enum WordedStatistics {
         let change = #"\b(joins?|joined|is added|are added|added|enters?|arrives?|comes in|leaves?|left|is removed|are removed|removed|is taken (?:away|out)|are taken (?:away|out)|drops? out|dropped out)\b"#
         let askIndex = sentences.lastIndex(of: ask)
         let moves = sentences.enumerated().filter { $0.offset != start.sentence && $0.offset != askIndex && has(change, $0.element) }
-        guard moves.count == 1, let move = moves.first, let verb = groups(change, in: move.element)?[1].lowercased() else { return nil }
+        // ("4 is added to each number" is no new number.)
+        guard moves.count == 1, let move = moves.first, !has(#"\bto (?:each|every|all)\b|\bfrom (?:each|every|all)\b"#, move.element), let verb = groups(change, in: move.element)?[1].lowercased() else { return nil }
         let leaving = has(#"^(?:leaves?|left|is removed|are removed|removed|is taken|are taken|drops? out|dropped out)"#, verb)
         let values = numbers(in: move.element)
         // How many join or leave: one, unless the sentence says.
@@ -622,7 +624,8 @@ enum WordedStatistics {
         let word = (asked[1] + asked[2] + asked[3]).lowercased()
         let falling = ["descending", "largest", "biggest", "highest"].contains(word)
         // The numbers: everything after the instruction, and on its line after the instruction's words.
-        var rest = [String(lines[start].split(separator: ".", omittingEmptySubsequences: false).dropFirst().joined(separator: "."))]
+        // (After the full stop or the colon that ends them: not the point of a decimal, which has a digit after it.)
+        var rest = [lines[start].range(of: #"[.:](?!\d)"#, options: .regularExpression).map { String(lines[start][$0.upperBound...]) } ?? ""]
         rest += lines[(start + 1)...].filter { !isLabel($0) }
         let item = #"-?\d+(?:\.\d+)?(?:\s*\^\s*\(?-?\d+\)?)?(?:\s*[×x*]\s*\d+(?:\.\d+)?(?:\s*\^\s*\(?-?\d+\)?)?)?"#
         var written: [String] = [], ended = false

@@ -94,7 +94,7 @@ extension ScreenReader {
                         leftOut = "the ink doesn't match what was read"
                     } else if let tall = candidate.tall, tall < smallestTall {
                         leftOut = "too small to be sure of"
-                    } else if !candidate.fromStack, text.page?.isPartOfFraction(candidate.box, tall: candidate.tall) == true {
+                    } else if !candidate.fromStack, text.page?.isPartOfFraction(candidate.box, tall: candidate.tall, text: candidate.text) == true {
                         leftOut = "part of a fraction or a root"
                     } else if solution == nil {
                         leftOut = "can't be worked out as read"

@@ -160,7 +160,18 @@ enum Number: Hashable, Sendable {
 
     static func + (a: Number, b: Number) -> Number {
         if let x = a.rational, let y = b.rational, let sum = x + y { return .exact(sum) }
-        return .real(a.double + b.double)
+        return .real(sum(a.double, b.double))
+    }
+
+    /// Two decimals added. When they nearly cancel, what's left past the fifteenth figure of the larger one is only how
+    /// decimals are held: 0.3 − 0.1 − 0.2 is 0, not −0.00000000000000003.
+    private static func sum(_ a: Double, _ b: Double) -> Double {
+        let sum = a + b, larger = max(abs(a), abs(b))
+        guard larger > 0, larger.isFinite, abs(sum) < larger / 4 else { return sum }
+        let places = 14 - Int(floor(log10(larger)))
+        guard (-15...300).contains(places) else { return sum }
+        let scale = pow(10, Double(abs(places)))
+        return places >= 0 ? (sum * scale).rounded() / scale : (sum / scale).rounded() * scale
     }
 
     static func - (a: Number, b: Number) -> Number { a + b.negated }

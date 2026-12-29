@@ -267,6 +267,10 @@ enum Surds {
         let answer = value.expr
         let (top, bottom) = factors(of: expr)
         guard top.count + bottom.count > 1, let above = product(top), let below = product(bottom) else {
+            // One number and root, squared: (3√2)².
+            if case .power(let base, let two) = expr, two.number?.integer == 2, let one = Surd(base), one.terms.count == 1, let term = one.terms.first, term.key != 1, term.value != Rational(1), let front = term.value.numerator > 0 ? term.value : nil {
+                return [Step("Square the number and the root", "(a√b)² is a² × b, because √b × √b is b.", [MathLine(.symbol("\(Format.text(.number(.exact(front))))² × \(term.key)"), answer)])]
+            }
             // A sum of parts that each need working out.
             if case .add = expr {
                 let each = Expr.add(terms(of: expr).map { Surd($0)?.expr ?? $0 })
@@ -275,6 +279,10 @@ enum Surds {
                     steps.append(Step("Collect the roots that are the same", "Roots of the same number add up like letters do, and the whole numbers add up together.", [MathLine(answer)]))
                 }
                 return steps
+            }
+            // (2√3)³
+            if case .power(let base, let exponent) = expr, let n = exponent.number?.integer, n > 1, Surd(base)?.terms.count == 1 {
+                return [Step("Give the power to each part", "The number and the root are multiplied, so both are raised to it. √a × √a is a.", [MathLine(answer)])]
             }
             return []
         }
@@ -296,6 +304,15 @@ enum Surds {
             }
             guard let up = parts(top), let down = parts(bottom), !down.number.isZero, let number = up.number / down.number else { return [] }
             var steps: [Step] = []
+            // (√3 + √12)²: like roots in the bracket are one root. (4√3)²: a bracket of one, squared.
+            for (piece, value) in zip(top + bottom, topValues + bottomValues) where steps.isEmpty {
+                if case .add = piece, hasSquare(piece) {
+                    steps.append(Step("Take the square numbers out, then add the roots up", "Write what's under each root as a square number times what's left. Roots of the same number then collect.", [MathLine(piece, value.expr)])
+                        .hinted("Make the bracket one root first", "Take a square number out of each root, then add up the ones that are the same."))
+                } else if case .power(.multiply, let two) = piece, two.number?.integer == 2, value.rational != nil {
+                    steps.append(Step("Square the bracket first", "(a√b)² is a² × b, because √b × √b is b.", [MathLine(piece, value.expr)]))
+                }
+            }
             var current: Expr
             var under: Int
             if down.under == 1 {
@@ -304,7 +321,9 @@ enum Surds {
                 let rootCount = topValues.filter { $0.terms.first?.key != 1 }.count
                 if rootCount > 1 || topValues.count > 2 || !bottom.isEmpty, Format.text(expr) != Format.text(current) {
                     steps.append(Step(bottom.isEmpty ? "Multiply the numbers, and multiply what's under the roots" : "Divide the numbers",
-                                      bottom.isEmpty ? "√a × √b is √(a × b)." : "", [MathLine(expr, current)]))
+                                      bottom.isEmpty ? "√a × √b is √(a × b)." : "", [MathLine(expr, current)])
+                        .hinted(bottom.isEmpty ? nil : rootCount > 1 ? "Multiply the top, then divide by the bottom" : "Divide by \(Format.text(.number(.exact(down.number))))",
+                                bottom.isEmpty ? "√a × √b is √(a × b)." : rootCount > 1 ? "√a × √b is √(a × b). Only the number outside the root is divided." : under == 1 ? "There are no roots left, so it's a plain division." : "Divide the number outside the root. What's under the root stays as it is."))
                 }
             } else if up.under % down.under == 0 {
                 under = up.under / down.under
@@ -319,21 +338,26 @@ enum Surds {
                 let after = Expr.multiply([Surd.term(up.number, inside), .power(.number(.exact((down.number * Rational(down.under)) ?? Rational(1))), .minusOne)])
                 steps.append(Step("Multiply the top and the bottom by \(Format.text(clearing))",
                                   "That makes the bottom a whole number, because \(Format.text(clearing)) × \(Format.text(clearing)) is \(down.under). Top and bottom are both multiplied, so the value doesn't change.",
-                                  [MathLine(before, after)]))
+                                  [MathLine(before, after)])
+                    .hinted("Multiply the top and bottom by \(Format.text(clearing))", "\(Format.text(clearing)) × \(Format.text(clearing)) is a whole number, so that clears the root from the bottom. Doing it to both keeps the value the same."))
                 current = Surd.term(scaled, under)
+                // (10√5/5: the numbers outside the root still cancel.)
+                if Format.text(after) != Format.text(current) {
+                    steps.append(Step("Cancel the numbers", "Divide the number outside the root and the number on the bottom by the same thing.", [MathLine(after, current)]))
+                }
             }
             let (outside, inside) = Surd.squareFactor(of: under)
             if outside > 1 {
                 let root = Expr.power(.integer(under), .half)
                 let simple: Expr = inside == 1 ? .integer(outside) : .multiply([.integer(outside), .power(.integer(inside), .half)])
                 steps.append(Step(inside == 1 ? "Work out the root" : "Take the square number out of the root",
-                                  inside == 1 ? "" : "Write what's under the root as a square number times what's left: the root of the square number is whole.",
+                                  inside == 1 ? "Which number times itself makes \(under)?" : "Write what's under the root as a square number times what's left: the root of the square number is whole.",
                                   [inside == 1 ? MathLine(root, simple) : MathLine(parts: [root, .power(.multiply([.integer(outside * outside), .integer(inside)]), .half), simple])]))
             }
             // (Not when the root that was just worked out is the whole of the answer.)
             let isShown = outside > 1 && number == Rational(1) && (current.number == nil || inside == 1)
             if (Format.text(current) != Format.text(answer) && !isShown) || steps.isEmpty {
-                steps.append(Step("Simplify", "", [MathLine(answer)]))
+                steps.append(Step("Simplify", "", [MathLine(answer)]).hinted(outside > 1 ? "Multiply by the number in front" : nil, outside > 1 ? "The number in front of the root multiplies what came out of it." : nil))
             }
             return steps
         }
@@ -343,14 +367,24 @@ enum Surds {
         // Roots on the bottom in two parts: multiply top and bottom by the same with one sign changed.
         if below.terms.count == 2, below.rational == nil, let conjugate = below.conjugate, let cleared = below.multiplied(by: conjugate),
            let raised = above.multiplied(by: conjugate) {
-            let by = conjugate.expr
+            // (√2 − 1 as it's written: its second part is the one whose sign changes.)
+            var by = conjugate.expr, written = below.expr, raised = raised, cleared = cleared
+            if bottom.count == 1, case .add(let parts) = bottom[0], parts.count == 2, let second = Surd(parts[1])?.terms.first, let flipped = Rational(0) - second.value, Surd(parts[1])?.terms.count == 1 {
+                let other = Expr.add([parts[0], Surd(flipped, root: second.key).expr])
+                if let turned = Surd(other), let a = above.multiplied(by: turned), let b = below.multiplied(by: turned) { (by, written, raised, cleared) = (other, bottom[0], a, b) }
+            }
+            let upperPart = top.count == 1 ? top[0] : above.expr
+            func shown(_ one: Expr) -> String { if case .add = one { return "(\(Format.text(one)))" } else { return Format.text(one) } }
             steps.append(Step("Multiply the top and the bottom by \(Format.text(by))",
                               "It's the bottom with the sign in the middle changed. That clears the roots from the bottom, because (a + b)(a − b) is a² − b².",
-                              [MathLine(.multiply([above.expr, by]), raised.expr), MathLine(.multiply([below.expr, by]), cleared.expr)]))
+                              [MathLine(.symbol("top: \(shown(upperPart)) × (\(Format.text(by)))")), MathLine(.symbol("bottom: \(shown(written)) × (\(Format.text(by)))"))])
+                .hinted("Multiply top and bottom to clear the root", "Use the bottom with the sign in the middle changed, because (a + b)(a − b) is a² − b², and squaring clears a root."))
+            steps.append(Step("Multiply out the top and the bottom", "The roots on the bottom cancel, leaving a whole number.",
+                              [MathLine(.multiply([upperPart, by]), raised.expr), MathLine(.multiply([written, by]), cleared.expr)]))
             upper = raised
             let over = Expr.multiply([raised.expr, .power(cleared.expr, .minusOne)])
             if let whole = cleared.rational, whole != Rational(1), Format.text(over) != Format.text(answer) {
-                steps.append(Step("Divide by \(Format.text(.number(.exact(whole))))", "", [MathLine(over, answer)]))
+                steps.append(Step("Divide by \(Format.text(.number(.exact(whole))))", "Divide each part of the top by it.", [MathLine(over, answer)]))
             }
             return steps
         }
@@ -361,9 +395,10 @@ enum Surds {
             let by = Expr.power(.integer(under.key), .half)
             steps.append(Step("Multiply the top and the bottom by \(Format.text(by))",
                               "That makes the bottom a whole number, because \(Format.text(by)) × \(Format.text(by)) is \(under.key). Top and bottom are both multiplied, so the value doesn't change.",
-                              [MathLine(.multiply([above.expr, by]), raised.expr), MathLine(.multiply([below.expr, by]), cleared.expr)]))
+                              [MathLine(.multiply([above.expr, by]), raised.expr), MathLine(.multiply([below.expr, by]), cleared.expr)])
+                .hinted("Multiply the top and bottom by \(Format.text(by))", "That clears the root from the bottom. Every part of the top is multiplied too, so the value stays the same."))
             let over = Expr.multiply([raised.expr, .power(cleared.expr, .minusOne)])
-            if Format.text(over) != Format.text(answer) { steps.append(Step("Simplify", "", [MathLine(over, answer)])) }
+            if Format.text(over) != Format.text(answer) { steps.append(Step("Simplify", "", [MathLine(over, answer)]).hinted(nil, "Look for a number that goes into every part of the top and into the bottom, and divide by it.")) }
             return steps
         }
         // Brackets: each part of one by each part of the other.
@@ -374,6 +409,11 @@ enum Surds {
                 steps.append(Step("Take the square number out of each root", "Write what's under the root as a square number times what's left: the root of the square number is whole.",
                                   [MathLine(top[0], above.expr)]))
             }
+        } else if bottom.isEmpty, (3...4).contains(top.count), Set(top.map(Format.text)).count == 1, sums.count == top.count, let square = topValues[0].multiplied(by: topValues[0]) {
+            // (1 + √2)³: the square first, and not eight products at once.
+            steps.append(Step("Square the bracket first", "Multiply it by itself, each part by each part. √a × √a is a.", [MathLine(.power(top[0], .two), square.expr)]))
+            steps.append(top.count == 3 ? Step("Multiply by the bracket once more", "Each part by each part again, then collect the whole numbers and the roots.", [MathLine(.multiply([square.expr, top[0]]), above.expr)])
+                         : Step("Square what you get", "The square multiplied by itself makes all four. Then collect the whole numbers and the roots.", [MathLine(.power(square.expr, .two), above.expr)]))
         } else if !sums.isEmpty {
             var products = [Surd(Rational(1))]
             for value in topValues {
@@ -393,14 +433,15 @@ enum Surds {
             steps.append(Step("Multiply out the bracket\(single ? "" : "s")",
                               single ? "Multiply each part inside the bracket by what's outside. √a × √a is a." : "Multiply each part of one bracket by each part of the other. √a × √a is a.",
                               [MathLine(.multiply(top), written)]))
-            if Format.text(written) != Format.text(above.expr) {
+            // (As many parts as there were: nothing to collect, only another order.)
+            if products.count > above.terms.count, Format.text(written) != Format.text(above.expr) {
                 steps.append(Step("Collect", "Add the whole numbers together, and the roots of the same number together.", [MathLine(above.expr)]))
             }
             upper = above
         }
         let over = Expr.multiply([upper.expr, .power(below.expr, .minusOne)])
         if !bottom.isEmpty, Format.text(over) != Format.text(answer) {
-            steps.append(Step("Divide each part by \(Format.text(below.expr))", "", [MathLine(over, answer)]))
+            steps.append(Step("Divide each part by \(Format.text(below.expr))", "Everything on the top is over the same bottom number.", [MathLine(over, answer)]))
         }
         return steps
     }
